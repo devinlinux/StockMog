@@ -1,6 +1,8 @@
 //  imports
 use ratatui::buffer::Buffer;
 use ratatui::layout::{ Constraint, Layout, Rect };
+use ratatui::text::{ Line, Span };
+use ratatui::widgets::{ Paragraph, Widget, Wrap };
 
 use super::theme::{ self, bold, fg };
 use super::widgets::{ self, bar, columns, readout, section, text };
@@ -31,17 +33,20 @@ pub fn draw(buf: &mut Buffer, area: Rect, st: &State, app: &App) {
 
     let [top, rest] = Layout::vertical([Constraint::Length(5), Constraint::Fill(1)]).areas(area);
     let thirds = [Constraint::Percentage(36), Constraint::Percentage(28), Constraint::Fill(1)];
-    let [left, middle, _news] = Layout::horizontal(thirds).spacing(5).areas(rest);
+    let [left, middle, right] = Layout::horizontal(thirds).spacing(5).areas(rest);
+    let [price, tone] = Layout::vertical([Constraint::Fill(1), Constraint::Length(11)]).areas(left);
     let steps = review.reasoner_ranks.len().max(1) as u16 + 3;
     let kinds = review.evidence.len().max(1) as u16 + 3;
     let rows = [Constraint::Length(steps), Constraint::Length(kinds), Constraint::Fill(1)];
     let [reasoning, evidence, facts] = Layout::vertical(rows).areas(middle);
 
     readouts(buf, top, st, review);
-    price_today(buf, left, st, review);
+    price_today(buf, price, st, review);
+    tone_by_day(buf, tone, review);
     rank_by_step(buf, reasoning, review);
     what_it_read(buf, evidence, review);
     fact_list(buf, facts, review);
+    headlines(buf, right, review);
 }
 
 //  the price, both models' ranks, and the tone of the news
@@ -96,6 +101,41 @@ fn price_today(buf: &mut Buffer, area: Rect, st: &State, review: &Review) {
     }
 }
 
+//  the average tone of each day's headlines as bars around a zero line
+fn tone_by_day(buf: &mut Buffer, area: Rect, review: &Review) {
+    let area = section(buf, area, "NEWS TONE BY DAY");
+    let days = &review.tone_by_day;
+    if days.is_empty() {
+        return text(buf, area, 0, 0, "NO NEWS", fg(theme::FAINT));
+    }
+
+    //  rows above and below the zero line with the last row kept for the labels
+    let side = area.height.saturating_sub(2) / 2;
+    let column = (area.width.saturating_sub(4) / days.len() as u16).clamp(1, 4);
+    let width = column * days.len() as u16;
+    text(buf, area, 0, 0, "+1", fg(theme::DIM));
+    text(buf, area, 0, 2 * side, "-1", fg(theme::DIM));
+    text(buf, area, 4, side, &"─".repeat(width as usize), fg(theme::FAINT));
+
+    for (day, tone) in days.iter().enumerate() {
+        //  bar height in half rows so a tone of 1 fills its side
+        let halves = (tone.abs().min(1.0) * 2.0 * side as f32).round() as u16;
+        for row in 0..side {
+            let filled = halves.saturating_sub(2 * row).min(2) as usize;
+            let (glyph, y, color) = if *tone >= 0.0 {
+                (["", "▄", "█"][filled], side - 1 - row, theme::GO)
+            } else {
+                (["", "▀", "█"][filled], side + 1 + row, theme::FAULT)
+            };
+            let bar = glyph.repeat(column.saturating_sub(1).max(1) as usize);
+            text(buf, area, 4 + day as u16 * column, y, &bar, fg(color));
+        }
+    }
+
+    text(buf, area, 4, 2 * side + 1, &format!("{} DAYS AGO", days.len()), fg(theme::DIM));
+    text(buf, area, (width + 4).saturating_sub(5), 2 * side + 1, "TODAY", fg(theme::DIM));
+}
+
 //  the reasoner's rank for this stock after each step
 fn rank_by_step(buf: &mut Buffer, area: Rect, review: &Review) {
     let area = section(buf, area, "REASONER RANK BY STEP");
@@ -139,4 +179,28 @@ fn fact_list(buf: &mut Buffer, area: Rect, review: &Review) {
         text(buf, area, 0, row as u16, &label.to_uppercase(), fg(theme::DIM));
         text(buf, area, x, row as u16, &value, fg(theme::TEXT));
     }
+}
+
+//  the newest headlines first with their time and tone
+fn headlines(buf: &mut Buffer, area: Rect, review: &Review) {
+    let area = section(buf, area, "HEADLINES");
+    if review.headlines.is_empty() {
+        return text(buf, area, 0, 0, "NO NEWS", fg(theme::FAINT));
+    }
+
+    let mut lines = Vec::new();
+    for (t, tone, headline) in &review.headlines {
+        let (mark, color) = match *tone {
+            tone if tone > 0.15 => ("▲", theme::GO),
+            tone if tone < -0.15 => ("▼", theme::FAULT),
+            _ => ("●", theme::DIM),
+        };
+        let when = Span::styled(widgets::time(*t, widgets::STAMP), fg(theme::DIM));
+        let tone = Span::styled(format!("  {mark} {tone:+.1}"), fg(color));
+        lines.push(Line::from(vec![when, tone]));
+        lines.push(Line::styled(headline.as_str(), fg(theme::TEXT)));
+        lines.push(Line::default());
+    }
+
+    Paragraph::new(lines).wrap(Wrap { trim: false }).render(area, buf);
 }
