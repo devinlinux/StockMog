@@ -5,7 +5,6 @@ mod flight;
 mod model;
 mod market;
 mod account;
-mod systems;
 
 //  imports
 use std::time::{ Duration, Instant };
@@ -37,7 +36,7 @@ use crate::state::{
 };
 
 const FRAME: Duration = Duration::from_micros(16_667);
-const TABS: [&str; 5] = [ "FLIGHT", "MARKET", "MODEL", "ACCOUNT", "SYSTEMS" ];
+const TABS: [&str; 4] = [ "FLIGHT", "MARKET", "MODEL", "ACCOUNT" ];
 
 const SPEEDS: [f64; 5] = [1.0, 10.0, 60.0, 600.0, 0.0];
 
@@ -49,7 +48,6 @@ pub struct App {
     selected: String,
     listed: Vec<String>,
     frames: u64,
-    frame_ms: f32,
     mode: Mode,
     speed: f64,
     prompt: Option<String>,
@@ -75,7 +73,6 @@ impl App {
         loop {
             let frame_start = Instant::now();
             terminal.draw(|frame| self.draw(frame.buffer_mut(), &state.read()))?;
-            self.frame_ms += 0.05 * (frame_start.elapsed().as_secs_f32() * 1000.0 - self.frame_ms);
 
             while event::poll(FRAME.saturating_sub(frame_start.elapsed()))? {
                 if let Event::Key(key) = event::read()? {
@@ -103,7 +100,6 @@ impl App {
             1 => market::draw(buf, body, st, self),
             2 => model::draw(buf, body, st, self),
             3 => account::draw(buf, body, st),
-            4 => systems::draw(buf, body, st, self),
             _ => {}
         }
 
@@ -174,7 +170,7 @@ impl App {
             Mode::Standalone => format!("    B BUY {0}    S SELL {0}", self.selected),
         };
 
-        text(buf, area, 0, 0, &format!("1-5 TAB    ↑↓ SELECT    Q QUIT{extra}"), fg(theme::DIM));
+        text(buf, area, 0, 0, &format!("1-4 TAB    ↑↓ SELECT    Q QUIT{extra}"), fg(theme::DIM));
     }
 
     //  simple status light
@@ -239,7 +235,7 @@ impl App {
         match key.code {
             KeyCode::Char('q') => return true,
             KeyCode::Char('c') if key.modifiers.contains(KeyModifiers::CONTROL) => return true,
-            KeyCode::Char(digit @ '1'..='5') => self.tab = digit as usize - '1' as usize,
+            KeyCode::Char(digit @ '1'..='4') => self.tab = digit as usize - '1' as usize,
             KeyCode::Tab => self.tab = (self.tab + 1) % TABS.len(),
             KeyCode::Up => self.select(-1),
             KeyCode::Down => self.select(1),
