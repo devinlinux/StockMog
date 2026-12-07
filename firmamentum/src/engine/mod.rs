@@ -6,7 +6,7 @@ mod model;
 mod replay;
 
 //  imports
-use std::collections::HashSet;
+use std::collections::{ BTreeMap, HashSet };
 use std::fs::File;
 use std::io::{ IsTerminal, Read, Seek, SeekFrom, Write };
 use std::os::unix::net::UnixStream;
@@ -101,7 +101,25 @@ struct Engine {
     manual_orders: u32,
 
     quote_requests: Option<UnboundedSender<String>>,
+
+    //  where the account is kept between sessions, a replay has none and always starts fresh
+    account_file: Option<PathBuf>,
     quit: bool,
+}
+
+//  the account as it is kept on disk between live sessions
+#[derive(Deserialize)]
+struct SavedAccount {
+    exchange: Exchange,
+    orders: Vec<Order>,
+    equity_curve: Vec<(Ns, f64)>,
+
+    //  the last price of every held stock so positions keep their value until the market opens
+    marks: BTreeMap<String, f64>,
+}
+
+fn load_account(path: &Path) -> Result<SavedAccount> {
+    Ok(serde_json::from_str(&std::fs::read_to_string(path)?)?)
 }
 
 //  a market message as alpaca sends it
@@ -124,12 +142,37 @@ impl Engine {
     fn new(config: Config, state: Shared, events: Receiver<Event>) -> Result<Self> {
         let symbols: Vec<String> =
             serde_json::from_str(&std::fs::read_to_string(UNIVERSE).context(UNIVERSE)?)?;
+        let replaying = state.read().mode == Mode::Replay;
+        let account_file = (!replaying).then(|| PathBuf::from(&config.account_file));
+        let (saved, note) = match account_file.as_deref().map(load_account) {
+            None => (None, None),
+            Some(Ok(saved)) => (Some(saved), Some(format!("account restored from {}", config.account_file))),
+            Some(Err(error)) => {
+                //  a file that exists but cannot be read is set aside and not overwritten
+                let _ = std::fs::rename(&config.account_file, format!("{}.unreadable", config.account_file));
+                (None, Some(format!("no saved account ({error:#}): starting with fresh cash")))
+            }
+        };
+
+        let (saved, mut orders, equity_curve, marks) =
+            saved.map(|s| (Some(s.exchange), s.orders, s.equity_curve, s.marks)).unwrap_or_default();
+
+        //  market orders on their way when the last session stopped never reached the exchange
+        for order in orders.iter_mut().filter(|order| order.status == "pending" && !order.at_open) {
+            (order.status, order.note) = ("canceled".into(), "the console was closed".into());
+        }
+
         let exchange =
-            Exchange::new(config.cash, config.latency_ms, config.slippage_bp, config.half_spread_bp);
+            Exchange::new(config.cash, config.latency_ms, config.slippage_bp, config.half_spread_bp, saved);
         {
             let mut state = state.write();
             state.replay_speed = config.replay_speed;
+            for (sym, last) in marks {
+                state.quotes.entry(sym).or_default().last = last;
+            }
             state.account = exchange.account(&state.quotes, 0);
+            (state.orders, state.equity_curve) = (orders, equity_curve);
+            state.log.extend(note.map(|note| (feed::now(), note)));
         }
         Ok(Self {
             config,
@@ -147,6 +190,7 @@ impl Engine {
             day: 0,
             manual_orders: 0,
             quote_requests: None,
+            account_file,
             quit: false,
         })
     }
@@ -315,12 +359,18 @@ impl Engine {
                     q.prev_close = close as f64;
                 }
             }
+        }
+
+        //  the account's day changes with the calendar and not when the TUI is restarted
+        if day != self.exchange.day {
+            self.exchange.day = day;
             self.exchange.day_start_equity = self.exchange.account(&state.quotes, t).equity;
         }
         (state.session, state.next_open, state.next_close) =
             (clock::session(t), clock::next_open(t), clock::next_close(t));
         state.account = self.exchange.account(&state.quotes, t);
-        if state.equity_curve.last().is_none_or(|(last, _)| t - last >= 60 * SECOND) {
+        let new_minute = state.equity_curve.last().is_none_or(|(last, _)| t - last >= 60 * SECOND);
+        if new_minute {
             let equity = state.account.equity;
             state.equity_curve.push((t, equity));
         }
@@ -330,6 +380,29 @@ impl Engine {
         drop(state);
         self.send(json!({"type": "clock", "t": t, "stock_session": session, "next_open": next_open, "next_close": next_close}));
         self.send(account);
+
+        //  once a minute is enough for settlements, the day's start, and the equity curve
+        if new_minute {
+            self.save_account();
+        }
+    }
+
+    //  write the account under another name and rename it so a crash cannot leave a broken file
+    fn save_account(&self) {
+        let Some(path) = &self.account_file else { return };
+        let saved = {
+            let state = self.state.read();
+            let marks: BTreeMap<&String, f64> =
+                state.account.positions.iter().map(|p| (&p.sym, p.mkt_value / p.qty)).collect();
+            json!({"exchange": &self.exchange, "orders": &state.orders, "equity_curve": &state.equity_curve, "marks": marks})
+        };
+
+        let temporary = path.with_extension("json.tmp");
+        let written =
+            std::fs::write(&temporary, saved.to_string()).and_then(|_| std::fs::rename(&temporary, path));
+        if let Err(error) = written {
+            self.log(format!("the account could not be saved to {}: {error}", path.display()));
+        }
     }
 
     fn report(&mut self, order: Order) {
@@ -341,7 +414,8 @@ impl Engine {
         let (t, account) = {
             let mut state = self.state.write();
             let t = state.now;
-            match state.orders.iter_mut().find(|o| o.id == order.id) {
+            //  only a pending order can change since a restarted model reuses ids of finished ones
+            match state.orders.iter_mut().find(|o| o.id == order.id && o.status == "pending") {
                 Some(known) => *known = order.clone(),
                 None => state.orders.push(order.clone()),
             }
@@ -350,6 +424,7 @@ impl Engine {
         };
         self.send(model::order_update(&order, t));
         self.send(account);
+        self.save_account();
     }
 
     fn submit(&mut self, order: Order, dollars: Option<f64>) {

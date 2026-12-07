@@ -10,6 +10,7 @@ pub struct Config {
     pub model_command: String,
     pub socket: String,
     pub record_dir: String,
+    pub account_file: String,
     pub replay_speed: f64,
 }
 
@@ -23,6 +24,7 @@ impl Default for Config {
             model_command: ".venv/bin/python -m ultrathink.serve".into(),
             socket: "data/firmamentum.sock".into(),
             record_dir: "data/recordings".into(),
+            account_file: "data/account.json".into(),
             replay_speed: 0.0,
         }
     }

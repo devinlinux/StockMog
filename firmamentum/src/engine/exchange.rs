@@ -1,5 +1,6 @@
 //  imports
 use std::collections::BTreeMap;
+use serde::{ Deserialize, Serialize };
 use crate::engine::clock;
 use crate::state::{
     Account,
@@ -25,7 +26,7 @@ pub fn order(id: String, t: Ns, sym: String, side: Side, qty: f64, at_open: bool
     Order { id, t, sym, side, qty, at_open, status: String::new(), fill_px: 0.0, note: note.into() }
 }
 
-#[derive(Default)]
+#[derive(Default, Serialize, Deserialize)]
 struct Holding {
     qty: f64,
     avg_px: f64,
@@ -35,23 +36,33 @@ struct Holding {
 
 impl Holding {
     fn locked_at(&self, t: Ns) -> f64 {
-        self.locked.iter().filter(|(_, unlocks)| *unlocks > t).map(|(qty, _)| qty).sum()
+        //  adding zero turns the empty sum's negative zero into a plain zero
+        self.locked.iter().filter(|(_, unlocks)| *unlocks > t).map(|(qty, _)| qty).sum::<f64>() + 0.0
     }
 }
 
 //  an accepted order waiting for its fill
+#[derive(Serialize, Deserialize)]
 struct Open {
     order: Order,
     dollars: Option<f64>,
     due: Ns,
 }
 
+//  the exchange and its one account, everything but the three settings is saved between sessions
+#[derive(Default, Serialize, Deserialize)]
 pub struct Exchange {
+    #[serde(skip)]
     latency: Ns,
+    #[serde(skip)]
     slippage: f64,
+    #[serde(skip)]
     half_spread: f64,
     start_cash: f64,
+
+    //  equity at the start of day as yyyymmdd in new york
     pub day_start_equity: f64,
+    pub day: i32,
     settled: f64,
     unsettled: Vec<(f64, Ns)>,
     holdings: BTreeMap<String, Holding>,
@@ -59,17 +70,24 @@ pub struct Exchange {
 }
 
 impl Exchange {
-    pub fn new(cash: f64, latency_ms: f64, slippage_bp: f64, half_spread_bp: f64) -> Self {
+    //  a fresh account or the one an earlier session saved, with this session's settings
+    pub fn new(
+        cash: f64,
+        latency_ms: f64,
+        slippage_bp: f64,
+        half_spread_bp: f64,
+        saved: Option<Self>,
+    ) -> Self {
+        let fresh = Self { start_cash: cash, day_start_equity: cash, settled: cash, ..Self::default() };
+        let mut account = saved.unwrap_or(fresh);
+
+        //  market orders on their way when the session stopped are gone but auction orders wait
+        account.open.retain(|open| open.order.at_open);
         Self {
             latency: (latency_ms * 1e6) as Ns,
             slippage: slippage_bp / 1e4,
             half_spread: half_spread_bp / 1e4,
-            start_cash: cash,
-            day_start_equity: cash,
-            settled: cash,
-            unsettled: Vec::new(),
-            holdings: BTreeMap::new(),
-            open: Vec::new(),
+            ..account
         }
     }
 

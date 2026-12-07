@@ -1,8 +1,9 @@
-cash = 10000.0                  # starting cash of the simulated account
-latency_ms = 250.0              # order sent to order at the exchange
-slippage_bp = 0.5               # cost added to each market fill
-half_spread_bp = 9.3            # a fill is never worse than the last price plus this
+cash = 10000.0                      # starting cash of the simulated account
+latency_ms = 250.0                  # order sent to order at the exchange
+slippage_bp = 0.5                   # cost added to each market fill
+half_spread_bp = 9.3                # a fill is never worse than the last price plus this
 model_command = ".venv/bin/python -m ultrathink.serve"
 socket = "data/firmamentum.sock"
-record_dir = "data/recordings"  # output directory for replays
-replay_speed = 0.0              # multiple of real time, 0 = as fast as possible
+record_dir = "data/recordings"      # output directory for replays
+account_file = "data/account.json"  # the live account between runs, delete it to start fresh
+replay_speed = 0.0                  # multiple of real time, 0 = as fast as possible
