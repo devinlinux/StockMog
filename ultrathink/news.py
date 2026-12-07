@@ -110,7 +110,7 @@ def topic_flags(texts):
     return np.array(flags, dtype=bool).reshape(len(texts), len(TOPICS))
 
 # dates are consecutive trading days, training passes the whole history and a trading day
-# passes its six predecessors and itself and uses the last row
+# passes the four weeks before it and itself and uses the last row
 class News:
     def __init__(self, syms, dates, device, live=False):
         import polars as pl
@@ -254,6 +254,15 @@ class News:
         numbers[cell[rows], slot] = np.concatenate([head, self.topics[self.text[rows]]], 1)
         shape = (len(self.cut), len(self.syms), n)
         return ids.reshape(shape), numbers.reshape(*shape, -1)
+
+    # one stock's distinct headlines newest first with their tones and the day each counts for
+    def of_stock(self, j):
+        rows = np.nonzero(self.sym == j)[0]
+        rows = rows[np.argsort(-self.time[rows], kind="stable")]
+        rows = rows[np.sort(np.unique(self.text[rows], return_index=True)[1])]
+        day = np.searchsorted(self.cut, self.time[rows], side="left")
+        texts = [self.texts[k] for k in self.text[rows]]
+        return self.time[rows], self.tones[self.text[rows]], texts, day
 
     # the stocks with the most one sided news since yesterday's close
     def briefing(self, top=5):

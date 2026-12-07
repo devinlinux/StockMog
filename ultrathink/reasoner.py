@@ -9,6 +9,7 @@ from .trees import SLOT
 
 MODEL_PATH = "data/models/live_model.pt"
 HISTORY_DAYS = 20
+NEWS_DAYS = 20  # the network reads the last week and the stock review shows all four
 HEADLINE_NUMBERS = 12
 EVIDENCE = ["opening features", "opening bars", "20-day history", "SEC filings", "news summary"]
 EMPTY_PLACE = 3  # the filings place which is always hidden
@@ -185,13 +186,14 @@ class Advisor:
         self.params = sum(p.numel() for net in self.nets for p in net.parameters())
         self.news = None
 
-    # before the open load 20 days of history per stock and the week's headlines
+    # before the open load 20 days of history per stock and four weeks of headlines
     def prepare(self, today, live):
-        self.syms = today.syms
+        self.syms, self.news = today.syms, None
         moves, usual = daily_moves(*today.summary[:3])
         self.moves, self.usual = moves[-HISTORY_DAYS:], usual[-1]
         self.vol = today.ctx["dvol"][-1].astype(np.float64)
-        self.news = News(self.syms, [*today.past_dates[-6:], today.date], self.device, live)
+        dates = [*today.past_dates[-NEWS_DAYS:], today.date]
+        self.news = News(self.syms, dates, self.device, live)
 
     def inputs(self, x, usable, bars):
         idx = np.nonzero(usable)[0]
@@ -229,16 +231,22 @@ class Advisor:
             ms=(time.time() - started) * 1000,
         )
 
-    # a few lines on one stock with how its rank moved and what was read
-    def explain(self, thought, row):
+    # one stock's rank after each step, its loss risk, and its evidence shares largest first
+    def reading(self, thought, row):
         steps = thought["steps"]
         ranks = [int((steps[t] > steps[t, row]).sum()) + 1 for t in range(len(steps))]
         risk = 1 / (1 + np.exp(-thought["verdict"][-1, row, 3]))
         read = thought["read"][-1, row]
 
-        parts = [(float(read[k]), EVIDENCE[k]) for k in range(len(EVIDENCE))]
-        parts.append((float(read[len(EVIDENCE) :].sum()), "headlines"))
-        top = ", ".join(f"{name} {share * 100:.0f}%" for share, name in sorted(parts)[::-1][:3])
+        shares = [(EVIDENCE[k], float(read[k])) for k in range(len(EVIDENCE)) if k != EMPTY_PLACE]
+        shares.append(("headlines", float(read[len(EVIDENCE) :].sum())))
+        return ranks, float(risk), sorted(shares, key=lambda share: -share[1])
+
+    # a few lines on one stock with how its rank moved and what was read
+    def explain(self, thought, row):
+        ranks, risk, shares = self.reading(thought, row)
+        read = thought["read"][-1, row]
+        top = ", ".join(f"{name} {share * 100:.0f}%" for name, share in shares[:3])
         path = " > ".join(str(rank) for rank in ranks)
 
         sym, n = thought["syms"][row], len(thought["syms"])
