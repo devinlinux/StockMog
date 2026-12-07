@@ -293,6 +293,14 @@ impl Engine {
         }
     }
 
+    //  a review is a snapshot so ask for the open one again when the model moves to a new stage of its day
+    fn refresh_review(&mut self, now: Ns) {
+        let open = self.state.read().review.as_ref().map(|review| review.sym.clone());
+        if let Some(sym) = open {
+            self.send(json!({"type": "review", "t": now, "sym": sym}));
+        }
+    }
+
     fn on_market(&mut self, t: Ns, kind: &str, body: &str) {
         self.advance(t);
         let Ok(m) = serde_json::from_str::<MarketMessage>(body) else { return };
@@ -490,7 +498,13 @@ impl Engine {
                     self.watch(sym);
                 }
             }
-            "heartbeat" => model::heartbeat(&mut self.state.write().model, &message),
+            "heartbeat" => {
+                let before = self.state.read().model.status.clone();
+                model::heartbeat(&mut self.state.write().model, &message);
+                if before != self.state.read().model.status {
+                    self.refresh_review(now);
+                }
+            }
             "telemetry" => model::telemetry(&mut self.state.write().model, &message, now),
             "review" => model::review(&mut self.state.write().review, &message),
             "log" => self.log(message["msg"].as_str().unwrap_or_default().to_string()),
