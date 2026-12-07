@@ -30,7 +30,7 @@ impl Default for Config {
 
 impl Config {
     pub fn load() -> anyhow::Result<Config> {
-        match std::fs::read_to_string("firmamentum/config.toml") {
+        match std::fs::read_to_string("firmamentum/firmamentum.toml") {
             Ok(config) => Ok(toml::from_str(&config)?),
             Err(_) => Ok(Self::default()),
         }
