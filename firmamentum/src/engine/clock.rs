@@ -3,34 +3,16 @@ use chrono::{DateTime, Datelike, Duration, NaiveDate, TimeZone, Weekday};
 use chrono_tz::America::New_York;
 
 //  full day market holidays in year, month, day
-const HOLIDAYS: &[(i32, u32, u32)] = &[
-    (2026, 1, 1),
-    (2026, 1, 19),
-    (2026, 2, 16),
-    (2026, 4, 3),
-    (2026, 5, 25),
-    (2026, 6, 19),
-    (2026, 7, 3),
-    (2026, 9, 7),
-    (2026, 11, 26),
-    (2026, 12, 25),
-    (2027, 1, 1),
-    (2027, 1, 18),
-    (2027, 2, 15),
-    (2027, 3, 26),
-    (2027, 5, 31),
-    (2027, 6, 18),
-    (2027, 7, 5),
-    (2027, 9, 6),
-    (2027, 11, 25),
-    (2027, 12, 24),
+const HOLIDAYS: &[i32] = &[
+    20260101, 20260119, 20260216, 20260403, 20260525, 20260619, 20260703, 20260907, 20261126, 20261225,
+    20270101, 20270118, 20270215, 20270326, 20270531, 20270618, 20270705, 20270906, 20271125, 20271224,
 ];
 
 //  days when the market closes at 1300 hours
-const EARLY_CLOSES: &[(i32, u32, u32)] = &[(2026, 11, 27), (2026, 12, 24), (2027, 11, 26)];
+const EARLY_CLOSES: &[i32] = &[20261127, 20261224, 20271126];
 
-fn ymd(day: NaiveDate) -> (i32, u32, u32) {
-    (day.year(), day.month(), day.day())
+fn ymd(day: NaiveDate) -> i32 {
+    day.year() * 10000 + (day.month() * 100 + day.day()) as i32
 }
 
 pub fn new_york(t: Ns) -> DateTime<chrono_tz::Tz> {
@@ -55,15 +37,7 @@ fn open_of(day: NaiveDate) -> Ns {
 }
 
 fn close_of(day: NaiveDate) -> Ns {
-    at(
-        day,
-        if EARLY_CLOSES.contains(&ymd(day)) {
-            13
-        } else {
-            16
-        },
-        0,
-    )
+    at(day, if EARLY_CLOSES.contains(&ymd(day)) { 13 } else { 16 }, 0)
 }
 
 pub fn session(t: Ns) -> Session {
