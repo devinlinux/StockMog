@@ -52,6 +52,18 @@ pub fn bar(buf: &mut Buffer, area: Rect, dx: u16, dy: u16, width: u16, fraction:
     text(buf, area, dx, dy, &"━".repeat(filled), fg(color));
 }
 
+pub fn heat(buf: &mut Buffer, area: Rect, dx: u16, dy: u16, width: u16, values: &[f32]) {
+    if values.is_empty() {
+        return;
+    }
+    let peak = values.iter().fold(1e-9_f32, |peak, v| peak.max(v.abs()));
+    for i in 0..width {
+        let value = values[i as usize * values.len() / width as usize];
+        let tone = if value >= 0.0 { theme::ACCENT } else { theme::TEXT };
+        text(buf, area, dx + i, dy, "█", fg(theme::blend(theme::BACKGROUND, tone, value.abs() / peak)));
+    }
+}
+
 //  a one row chart of values
 pub fn sparkline(values: &[f32], width: usize) -> String {
     const LEVELS: [char; 8] = ['▁', '▂', '▃', '▄', '▅', '▆', '▇', '█'];

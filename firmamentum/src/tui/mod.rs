@@ -82,6 +82,7 @@ impl App {
         match self.tab {
             0 => flight::draw(buf, body, st, self),
             1 => market::draw(buf, body, st, self),
+            2 => model::draw(buf, body, st, self),
             _ => {}
         }
 
