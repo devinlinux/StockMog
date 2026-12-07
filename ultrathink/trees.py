@@ -4,6 +4,8 @@ import pickle
 import lightgbm as lgb
 import numpy as np
 
+from .features import LABELS, NAMES
+
 SLOT = 3  # the decision bar
 CLIP = 0.10  # targets are clipped at +/- 10% so no single day dominates the fit
 FIRST_DAY = 20190201
@@ -65,9 +67,22 @@ def fit(datasets, days, seeds):
 def predict(models, x):
     return sum(m.predict(x) for m in models) / len(models)
 
-def score_day(models, x, ok):
+def live_inputs(x, ok):
     idx = np.nonzero(ok)[0]
-    return idx, predict(models, with_ranks(x, ok)[idx])
+    return idx, with_ranks(x, ok)[idx]
+
+def votes(models, matrix):
+    return np.stack([m.predict(matrix) for m in models])
+
+def contributions(models, row):
+    parts = np.mean([m.predict(row[None], pred_contrib=True)[0] for m in models], 0)
+    per_input = parts[: len(NAMES)] + parts[len(NAMES) : -1]
+    largest = np.argsort(-np.abs(per_input))
+    return [(LABELS[NAMES[k]], float(per_input[k])) for k in largest], float(parts[-1])
+
+def growth(models, row, every=25):
+    counts = range(every, PARAMS["n_estimators"] + 1, every)
+    return [[float(m.predict(row[None], num_iteration=n)[0]) for n in counts] for m in models]
 
 
 def main():

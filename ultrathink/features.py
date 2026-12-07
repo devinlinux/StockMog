@@ -28,6 +28,32 @@ NAMES = [
     "time_of_day", "time_sq", *HISTORY, "on_sharpe", "log_price",
 ]
 
+# the inputs in plain words for the TUI
+LABELS = {
+    "gap": "overnight gap", "ret_open": "move since the open", "ret_5m": "last 5 minutes",
+    "ret_10m": "last 10 minutes", "ret_15m": "last 15 minutes", "ret_30m": "last 30 minutes",
+    "ret_60m": "last 60 minutes", "prev_day": "yesterday's move", "ret_5d": "last 5 days",
+    "ret_20d": "last 20 days", "rvol_cum": "volume so far against usual",
+    "rvol_bar": "latest bar's volume against usual", "vwap_dist": "distance from average price",
+    "range_pos": "place in today's range", "hi_dist": "distance below today's high",
+    "lo_dist": "distance above today's low", "or_break": "break of the opening range",
+    "rv_today": "choppiness this morning", "vol_level": "20-day volatility",
+    "bar_range": "latest bar's range", "SPY_gap": "S&P 500 overnight gap",
+    "SPY_ret_open": "S&P 500 since the open", "SPY_ret_5m": "S&P 500, last 5 minutes",
+    "SPY_ret_15m": "S&P 500, last 15 minutes", "SPY_ret_60m": "S&P 500, last 60 minutes",
+    "QQQ_gap": "Nasdaq 100 overnight gap", "QQQ_ret_open": "Nasdaq 100 since the open",
+    "QQQ_ret_5m": "Nasdaq 100, last 5 minutes", "QQQ_ret_15m": "Nasdaq 100, last 15 minutes",
+    "QQQ_ret_60m": "Nasdaq 100, last 60 minutes", "breadth": "share of stocks rising",
+    "mkt_ret_open": "average stock since the open", "dispersion": "spread between stocks",
+    "vix_ret_open": "volatility fund since the open", "rel_ret_open": "move against the market",
+    "time_of_day": "time of day", "time_sq": "time of day (squared)",
+    "on5": "overnight drift, 5 days", "on20": "overnight drift, 20 days",
+    "on60": "overnight drift, 60 days", "in5": "session drift, 5 days",
+    "in20": "session drift, 20 days", "in60": "session drift, 60 days",
+    "on_sd": "overnight swings", "in_sd": "session swings",
+    "on_sharpe": "steadiness of overnight gains", "log_price": "share price",
+}
+
 def _nanmean(a, axis):
     present = ~np.isnan(a)
     return np.where(present, a, 0).sum(axis) / np.maximum(present.sum(axis), 1)
