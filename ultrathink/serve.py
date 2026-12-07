@@ -9,7 +9,7 @@ import traceback
 import numpy as np
 import orjson
 
-from . import live, reasoner, trees
+from . import live, reasoner, review, trees
 from .live import ET
 
 SOCKET = "data/firmamentum.sock"
@@ -61,6 +61,7 @@ class Server:
         self.quote_exit_day = None
         self.sell_at = None  # when to sell at the quote after cancelling auction orders
         self.thought = None  # the reasoning network's trace for today's decision
+        self.decided = None  # what the 0950 decision saw and found for the stock review
         self.trace = {}  # that trace as telemetry for the TUI
 
     def send(self, message):
@@ -113,6 +114,9 @@ class Server:
                 self.session = message.get("stock_session", self.session)
             elif kind == "order_update":
                 self.on_order_update(message)
+            elif kind == "review":
+                sym = message["sym"]
+                self.send(dict(type="review", sym=sym, **self.review(sym.upper())))
 
             second = self.now // 10**9
             if (kind == "tick_end" or not self.lockstep) and second != last_second:
@@ -147,6 +151,19 @@ class Server:
             reason = message.get("reason", "")
             self.think(f"order {message['id']} {message['sym']} rejected: {reason}")
 
+    # the review tab's answer for one stock, a lookup so it never holds up the day
+    def review(self, sym):
+        today = self.today
+        loaded = today and today.date == int(self.clock().strftime("%Y%m%d"))
+        if not loaded or self.state in ("idle", "preparing", "error"):
+            return dict(error="today's stocks are not loaded yet")
+
+        try:
+            return review.build(sym, today, self.decided, self.advisor)
+        except Exception as error:
+            traceback.print_exc()
+            return dict(error=f"the review failed ({type(error).__name__}): see data/model.log")
+
     def every_second(self):
         if self.now > 0:
             now = self.clock()
@@ -172,6 +189,7 @@ class Server:
             return
         if self.state not in ("preparing", "deciding", "subscribed"):
             self.state = "preparing"
+            self.decided = None
             self.start_worker(self.prepare, int(now.strftime("%Y%m%d")))
 
     def start_worker(self, target, date):
@@ -281,6 +299,9 @@ class Server:
             self.result = [
                 (today.syms[idx[i]], float(scores[i]), float(price[idx[i]])) for i in best_first
             ]
+            order = [sym for sym, _, _ in self.result]
+            score = {sym: score for sym, score, _ in self.result}
+            self.decided = dict(order=order, score=score, x=x, bars=bars, thought=self.thought)
         except Exception as error:
             traceback.print_exc()
             self.state = "error"
