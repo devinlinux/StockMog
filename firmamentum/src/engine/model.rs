@@ -14,6 +14,7 @@ use crate::state::{
     Ns,
     Order,
     Ranked,
+    Review,
     Side,
 };
 
@@ -144,4 +145,36 @@ pub fn telemetry(model: &mut Model, message: &Value, t: Ns) {
         model.latent =
             list(&message["latent"]).map(|p| (text(&p["sym"]), number(&p["x"]), number(&p["y"]))).collect();
     }
+}
+
+//  the model's answer to a review, kept only if it is for the stock last asked about
+pub fn review(asked: &mut Option<Review>, message: &Value) {
+    let sym = text(&message["sym"]);
+    if asked.as_ref().is_none_or(|review| review.sym != sym) {
+        return;
+    }
+
+    let count = |key: &str| message[key].as_u64().unwrap_or(0) as u32;
+    *asked = Some(Review {
+        sym,
+        ready: true,
+        error: text(&message["error"]),
+        tree_rank: count("tree_rank"),
+        ranked: count("ranked"),
+        expected_bp: number(&message["expected_bp"]),
+        reasoner_ranks: list(&message["reasoner_ranks"])
+            .map(|rank| rank.as_u64().unwrap_or(0) as u32)
+            .collect(),
+        loss_risk: number(&message["loss_risk"]),
+        evidence: list(&message["evidence"]).map(|e| (text(&e["name"]), number(&e["share"]))).collect(),
+        tone_week: number(&message["tone_week"]),
+        headlines_week: count("headlines_week"),
+        tone_month: number(&message["tone_month"]),
+        headlines_month: count("headlines_month"),
+        tone_by_day: list(&message["tone_by_day"]).map(number).collect(),
+        headlines: list(&message["headlines"])
+            .map(|h| (h["t"].as_i64().unwrap_or(0), number(&h["tone"]), text(&h["text"])))
+            .collect(),
+        facts: list(&message["facts"]).map(|f| (text(&f["label"]), text(&f["value"]))).collect(),
+    });
 }

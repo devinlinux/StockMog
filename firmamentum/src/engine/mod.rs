@@ -8,7 +8,7 @@ mod replay;
 //  imports
 use std::collections::HashSet;
 use std::fs::File;
-use std::io::{ Read, Seek, SeekFrom, Write };
+use std::io::{ IsTerminal, Read, Seek, SeekFrom, Write };
 use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{ self, Receiver, Sender };
@@ -21,7 +21,17 @@ use anyhow::{Context, Result};
 use tokio::sync::mpsc::{ UnboundedReceiver, UnboundedSender };
 
 use crate::config::Config;
-use crate::state::{Command, Mode, Ns, Order, Quote, Session, Shared, Side};
+use crate::state::{
+    Command,
+    Mode,
+    Ns,
+    Order,
+    Quote,
+    Review,
+    Session,
+    Shared,
+    Side,
+};
 use exchange::Exchange;
 
 const UNIVERSE: &str = "data/panel/syms.json";
@@ -156,6 +166,11 @@ impl Engine {
         })?;
         self.close_slice();
         self.state.write().finished = true;
+
+        //  stay while there is a TUI so the model can still answer reviews
+        while !self.quit && std::io::stdout().is_terminal() {
+            self.wait_for_event();
+        }
         Ok(())
     }
 
@@ -402,6 +417,7 @@ impl Engine {
             }
             "heartbeat" => model::heartbeat(&mut self.state.write().model, &message),
             "telemetry" => model::telemetry(&mut self.state.write().model, &message, now),
+            "review" => model::review(&mut self.state.write().review, &message),
             "log" => self.log(message["msg"].as_str().unwrap_or_default().to_string()),
             _ => {}
         }
@@ -433,7 +449,18 @@ impl Engine {
                 let mut state = self.state.write();
                 state.paused = !state.paused;
             }
-            Command::Review(_) => {}
+            Command::Review(sym) => {
+                //  without a model the review is answered right away with the reason
+                let error = if self.model.is_some() { "" } else { "no model connected" };
+                let review = Review {
+                    sym: sym.clone(),
+                    ready: !error.is_empty(),
+                    error: error.into(),
+                    ..Review::default()
+                };
+                self.state.write().review = Some(review);
+                self.send(json!({"type": "review", "t": now, "sym": sym}));
+            }
             Command::Quit => self.quit = true,
         }
     }
