@@ -1,8 +1,6 @@
 //  imports
 use ratatui::buffer::Buffer;
 use ratatui::layout::{ Constraint, Layout, Rect };
-use ratatui::text::{ Line, Span };
-use ratatui::widgets::{ Paragraph, Widget, Wrap };
 
 use super::theme::{ self, bold, fg };
 use super::widgets::{ self, bar, columns, readout, section, text };
@@ -34,7 +32,8 @@ pub fn draw(buf: &mut Buffer, area: Rect, st: &State, app: &App) {
     let [top, rest] = Layout::vertical([Constraint::Length(5), Constraint::Fill(1)]).areas(area);
     let thirds = [Constraint::Percentage(36), Constraint::Percentage(28), Constraint::Fill(1)];
     let [left, middle, right] = Layout::horizontal(thirds).spacing(5).areas(rest);
-    let [price, tone] = Layout::vertical([Constraint::Fill(1), Constraint::Length(11)]).areas(left);
+    let charts = [Constraint::Fill(1), Constraint::Length(10)];
+    let [price, tone] = Layout::vertical(charts).spacing(1).areas(left);
     let steps = review.reasoner_ranks.len().max(1) as u16 + 3;
     let kinds = review.evidence.len().max(1) as u16 + 3;
     let rows = [Constraint::Length(steps), Constraint::Length(kinds), Constraint::Fill(1)];
@@ -181,26 +180,49 @@ fn fact_list(buf: &mut Buffer, area: Rect, review: &Review) {
     }
 }
 
-//  the newest headlines first with their time and tone
+//  the newest headlines first with their time and tone, only as many as fit whole
 fn headlines(buf: &mut Buffer, area: Rect, review: &Review) {
     let area = section(buf, area, "HEADLINES");
     if review.headlines.is_empty() {
         return text(buf, area, 0, 0, "NO NEWS", fg(theme::FAINT));
     }
 
-    let mut lines = Vec::new();
+    let mut y = 0;
     for (t, tone, headline) in &review.headlines {
+        let lines = wrap(headline, area.width as usize);
+        if y + lines.len() as u16 + 1 > area.height {
+            break;
+        }
+
         let (mark, color) = match *tone {
             tone if tone > 0.15 => ("▲", theme::GO),
             tone if tone < -0.15 => ("▼", theme::FAULT),
             _ => ("●", theme::DIM),
         };
-        let when = Span::styled(widgets::time(*t, widgets::STAMP), fg(theme::DIM));
-        let tone = Span::styled(format!("  {mark} {tone:+.1}"), fg(color));
-        lines.push(Line::from(vec![when, tone]));
-        lines.push(Line::styled(headline.as_str(), fg(theme::TEXT)));
-        lines.push(Line::default());
-    }
+        text(buf, area, 0, y, &widgets::time(*t, widgets::STAMP), fg(theme::DIM));
+        text(buf, area, 14, y, &format!("{mark} {tone:+.2}"), fg(color));
 
-    Paragraph::new(lines).wrap(Wrap { trim: false }).render(area, buf);
+        for line in &lines {
+            y += 1;
+            text(buf, area, 0, y, line, fg(theme::TEXT));
+        }
+        y += 2;
+    }
+}
+
+//  break a sentence at its spaces into lines of at most width characters
+fn wrap(sentence: &str, width: usize) -> Vec<String> {
+    let mut lines = vec![String::new()];
+    for word in sentence.split_whitespace() {
+        let line = lines.last_mut().unwrap();
+        if line.is_empty() {
+            line.push_str(word);
+        } else if line.chars().count() + 1 + word.chars().count() <= width {
+            line.push(' ');
+            line.push_str(word);
+        } else {
+            lines.push(word.to_string());
+        }
+    }
+    lines
 }
