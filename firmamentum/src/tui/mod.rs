@@ -5,7 +5,6 @@ mod flight;
 mod model;
 mod market;
 mod account;
-mod review;
 
 //  imports
 use std::time::{ Duration, Instant };
@@ -37,8 +36,7 @@ use crate::state::{
 };
 
 const FRAME: Duration = Duration::from_micros(16_667);
-const TABS: [&str; 5] = [ "FLIGHT", "MARKET", "MODEL", "ACCOUNT", "REVIEW" ];
-const REVIEW_TAB: usize = 4;
+const TABS: [&str; 4] = [ "FLIGHT", "MARKET", "MODEL", "ACCOUNT" ];
 
 const SPEEDS: [f64; 5] = [1.0, 10.0, 60.0, 600.0, 0.0];
 
@@ -54,14 +52,7 @@ pub struct App {
     seconds: f32,      //  runtime
     mode: Mode,
     speed: f64,
-    prompt: Option<(Prompt, String)>,
-}
-
-//  what can be typed in the footer, dollars for a manual buy or a symbol to review
-#[derive(Clone, Copy, PartialEq)]
-enum Prompt {
-    Buy,
-    Review,
+    prompt: Option<String>,
 }
 
 //  run the TUI until the user quits
@@ -112,7 +103,6 @@ impl App {
             1 => market::draw(buf, body, st, self),
             2 => model::draw(buf, body, st, self),
             3 => account::draw(buf, body, st),
-            4 => review::draw(buf, body, st, self),
             _ => {}
         }
 
@@ -172,28 +162,20 @@ impl App {
         }
     }
 
-    //  the keys that work right now or what is being typed
+    //  the keys that work right now or the amount being typed for a manual buy
     fn footer(&self, buf: &mut Buffer, area: Rect) {
-        if let Some((kind, typed)) = &self.prompt {
-            let ask = match kind {
-                Prompt::Buy => format!("BUY {}   USD {typed}▏    ENTER CONFIRM    ESC CANCEL", self.selected),
-                Prompt::Review => format!("REVIEW   {typed}▏    ENTER SEARCH    ESC CANCEL"),
-            };
+        if let Some(dollars) = &self.prompt {
+            let ask = format!("BUY {}   USD {dollars}▏    ENTER CONFIRM    ESC CANCEL", self.selected);
             return text(buf, area, 0, 0, &ask, fg(theme::ACCENT));
         }
 
-        let mut keys = String::from("1-5 TAB    ↑↓ SELECT    / REVIEW A STOCK    Q QUIT");
-        if self.tab == 1 && !self.selected.is_empty() {
-            keys += &format!("    R REVIEW {}", self.selected);
-        }
+        let extra = match self.mode {
+            Mode::Live => String::new(),
+            Mode::Replay => "    SPACE PAUSE    + - SPEED".into(),
+            Mode::Standalone => format!("    B BUY {0}    S SELL {0}", self.selected),
+        };
 
-        match self.mode {
-            Mode::Live => {}
-            Mode::Replay => keys += "    SPACE PAUSE    + - SPEED",
-            Mode::Standalone => keys += &format!("    B BUY {0}    S SELL {0}", self.selected),
-        }
-
-        text(buf, area, 0, 0, &keys, fg(theme::DIM));
+        text(buf, area, 0, 0, &format!("1-4 TAB    ↑↓ SELECT    Q QUIT{extra}"), fg(theme::DIM));
     }
 
     //  simple status light
@@ -228,29 +210,19 @@ impl App {
         SPEEDS[(at + step).clamp(0, SPEEDS.len() as isize - 1) as usize]
     }
 
-    //  ask the model about a stock and show the review tab where the answer appears
-    fn review(&mut self, sym: String) -> Command {
-        self.tab = REVIEW_TAB;
-        Command::Review(sym)
-    }
-
-    fn on_prompt_key(&mut self, key: KeyCode, kind: Prompt, mut typed: String) -> Option<Command> {
-        match (key, kind) {
-            (KeyCode::Char(c), Prompt::Buy) if c.is_ascii_digit() || c == '.' => typed.push(c),
-            (KeyCode::Char(c), Prompt::Review) if c.is_ascii_alphanumeric() || c == '.' => {
-                typed.push(c.to_ascii_uppercase())
-            }
-            (KeyCode::Backspace, _) => drop(typed.pop()),
-            (KeyCode::Esc, _) => return None,
-            (KeyCode::Enter, Prompt::Buy) => {
+    fn on_prompt_key(&mut self, key: KeyCode, mut dollars: String) -> Option<Command> {
+        match key {
+            KeyCode::Char(c) if c.is_ascii_digit() || c == '.' => dollars.push(c),
+            KeyCode::Backspace => drop(dollars.pop()),
+            KeyCode::Esc => return None,
+            KeyCode::Enter => {
                 let sym = self.selected.clone();
-                return typed.parse().ok().map(|dollars| Command::Buy { sym, dollars });
+                return dollars.parse().ok().map(|dollars| Command::Buy { sym, dollars });
             }
-            (KeyCode::Enter, Prompt::Review) => return (!typed.is_empty()).then(|| self.review(typed)),
             _ => {}
         }
 
-        self.prompt = Some((kind, typed));
+        self.prompt = Some(dollars);
         None
     }
 
@@ -261,30 +233,27 @@ impl App {
             return true;
         }
 
-        //  while typing every key belongs to the prompt since a symbol may contain q, b, or s
-        if let Some((kind, typed)) = self.prompt.take() {
-            self.on_prompt_key(key.code, kind, typed).map(send);
+        //  while an amount is typed every key belongs to the prompt
+        if let Some(dollars) = self.prompt.take() {
+            self.on_prompt_key(key.code, dollars).map(send);
             return false;
         }
 
         let replay = self.mode == Mode::Replay;
         let manual = self.mode == Mode::Standalone && !self.selected.is_empty();
-        let on_market = self.tab == 1 && !self.selected.is_empty();
 
         match key.code {
             KeyCode::Char('q') => return true,
-            KeyCode::Char(digit @ '1'..='5') => self.tab = digit as usize - '1' as usize,
+            KeyCode::Char(digit @ '1'..='4') => self.tab = digit as usize - '1' as usize,
             KeyCode::Tab => self.tab = (self.tab + 1) % TABS.len(),
             KeyCode::Up => self.select(-1),
             KeyCode::Down => self.select(1),
             KeyCode::PageUp => self.select(-15),
             KeyCode::PageDown => self.select(15),
-            KeyCode::Char('/') => self.prompt = Some((Prompt::Review, String::new())),
-            KeyCode::Char('r') if on_market => send(self.review(self.selected.clone())),
             KeyCode::Char(' ') if replay => send(Command::TogglePause),
             KeyCode::Char('+' | '=') if replay => send(Command::SetSpeed(self.next_speed(1))),
             KeyCode::Char('-') if replay => send(Command::SetSpeed(self.next_speed(-1))),
-            KeyCode::Char('b') if manual => self.prompt = Some((Prompt::Buy, String::new())),
+            KeyCode::Char('b') if manual => self.prompt = Some(String::new()),
             KeyCode::Char('s') if manual => send(Command::Sell { sym: self.selected.clone() }),
             _ => {}
         }
