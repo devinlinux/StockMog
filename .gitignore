@@ -1,4 +1,12 @@
-data/
+# rust
 target/
 
+# python
+.venv/
+__pycache__/
+
+data/
+runs/
+
+.env
 *.lock
