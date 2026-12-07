@@ -10,7 +10,7 @@ import traceback
 import numpy as np
 import orjson
 
-from . import live, trees
+from . import live, reasoner, trees
 from .live import ET
 
 SOCKET = "data/firmamentum.sock"
@@ -21,7 +21,7 @@ LATE_MINUTES = 20  # if this much after 9:50 then we don't do a trade
 BUY_WAIT = 150  # seconds the buy waits for the morning auction
 STATUS = {
     "idle": "waiting for the next session",
-    "preparing": "loading history",
+    "preparing": "loading history and news",
     "prepared": "watching the open",
     "deciding": "thinking",
     "subscribed": "placing the trade",
@@ -31,11 +31,12 @@ STATUS = {
 }
 
 class Server:
-    def __init__(self, path):
+    def __init__(self, path, models, advisor):
         self.sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
         self.sock.connect(path)
         self.reader = self.sock.makefile("rb", buffering=1 << 18)
-        self.models = pickle.load(open(trees.MODEL_PATH, "rb"))["models"]
+        self.models = models  # the boosted trees
+        self.advisor = advisor  # the reasoning network to advise and explain
         self.now = 0  # market time, nanoseconds
         self.lockstep = False
         self.account = None
@@ -61,6 +62,8 @@ class Server:
         self.auction_orders = set()
         self.quote_exit_day = None
         self.sell_at = None  # when to sell at the quote after cancelling auction orders
+        self.thought = None  # the reasoning network's trace for today's decision
+        self.trace = {}  # that trace as telemetry for the TUI
         threading.Thread(target=self.poll_gpu, daemon=True).start()
 
     def send(self, message):
@@ -197,11 +200,66 @@ class Server:
             self.today = today
             n = int(today.universe.sum())
             self.think(f"ready: {n} stocks in today's universe, decision at 09:50 ET")
+            self.read_news(today)
             self.state = "prepared"
         except Exception as error:
             traceback.print_exc()
             self.state = "error"
             self.think(f"could not prepare the day: {type(error).__name__}")
+
+    # let the news reader catch up on the week and say what stands out
+    def read_news(self, today):
+        if not self.advisor:
+            return
+
+        try:
+            self.advisor.prepare(today, live=not self.lockstep)
+            news = self.advisor.news
+            rows, fresh = news.briefing()
+            device = self.advisor.device
+            self.think(f"news reader ready: {len(news.items):,} headlines read on {device}")
+            self.think(f"{fresh:,} headlines since yesterday's close; strongest tone:")
+            for sym, count, tone, text in rows:
+                self.think(f'    {sym} {tone:+.1f} ({count}): "{text[:66]}"')
+        except Exception as error:
+            traceback.print_exc()
+            self.think(f"news reader failed ({type(error).__name__}): deciding without it")
+
+    # ask the reasoning network and if it fails the trees decide alone
+    def second_opinion(self, x, usable, bars):
+        if not (self.advisor and self.advisor.news):
+            return None
+
+        try:
+            self.advisor.news.refresh()  # the last headlines before the 0945 cut off
+            return self.advisor.think(x, usable, bars)
+        except Exception as error:
+            traceback.print_exc()
+            self.think(f"reasoning network failed ({type(error).__name__}): the trees decide alone")
+            return None
+
+    # the reasoning network's view of its top stocks and of the pick in words
+    def narrate(self):
+        thought, advisor = self.thought, self.advisor
+        best_first = np.argsort(-thought["score"])
+        syms = thought["syms"]
+        size = f"{len(thought['steps'])} thinking steps x {len(advisor.nets)} networks"
+        self.think(f"reasoning network: {len(syms)} stocks, {size}, {thought['ms']:.0f} ms")
+
+        for row in best_first[:3]:
+            for line in advisor.explain(thought, int(row)):
+                self.think("  " + line)
+
+        own = syms[best_first[0]]
+        if self.pick in syms:
+            rank = int((thought["score"] > thought["score"][syms.index(self.pick)]).sum()) + 1
+            verdict = "and agrees" if rank == 1 else f"(its own first choice: {own})"
+            self.think(
+                f"trees choose {self.pick}; the network ranks it {rank} of {len(syms)} {verdict}"
+            )
+
+        shown = [sym for sym, _, _ in self.ranking if sym in syms]
+        self.trace = advisor.telemetry(thought, shown if own in shown else shown + [own])
 
     def maybe_decide(self, now):
         decision = dt.datetime.combine(now.date(), live.DECISION_TIME, ET) + dt.timedelta(seconds=3)
@@ -228,9 +286,10 @@ class Server:
                 time.sleep(2.0)
 
             self.think(f"minute bars in: {len(minutes)} stocks, {sum(with_bar)} with the 09:49 bar")
-            x, usable, price, _ = today.row(minutes)
+            x, usable, price, bars = today.row(minutes)
             idx, scores = trees.score_day(self.models, x, usable)
             self.n_scored = len(idx)
+            self.thought = self.second_opinion(x, usable, bars)
 
             best_first = np.argsort(-scores)
 
@@ -257,6 +316,8 @@ class Server:
 
         self.think(f"ranked {self.n_scored} stocks at 09:50: {top} expected to tomorrow's open")
         self.send(dict(type="subscribe", syms=[sym for sym, _, _ in ranked[:5]]))
+        if self.thought:
+            self.narrate()
         self.subscribed_at = self.now
         self.state = "subscribed"
 
@@ -347,6 +408,7 @@ class Server:
             )
         thoughts, self.thoughts = self.thoughts, []
         telemetry = dict(type="telemetry", t=self.now, policy=policy, thoughts=thoughts)
+        telemetry.update(self.trace)
         self.send(telemetry)
 
         self.send(
@@ -355,7 +417,9 @@ class Server:
                 t=self.now,
                 name="ultrathink",
                 version="3.0",
-                device="cpu",
+                device=self.advisor.device if self.advisor else "cpu",
+                params=self.advisor.params if self.advisor else 0,
+                infer_ms=self.thought["ms"] if self.thought else 0.0,
                 decisions=self.n_orders,
                 gpu_util=self.gpu["util"] / 100.0,
                 gpu_mem_mb=self.gpu["mem"],
@@ -366,9 +430,16 @@ class Server:
 
 def main():
     path = sys.argv[1] if len(sys.argv) > 1 else SOCKET
+    models = pickle.load(open(trees.MODEL_PATH, "rb"))["models"]
+    try:
+        advisor = reasoner.Advisor()
+    except Exception:  # without a trained network or pytorch the trees work alone
+        traceback.print_exc()
+        advisor = None
+
     while True:  # wait for firmamentum and reconnect on restart
         try:
-            Server(path).run()
+            Server(path, models, advisor).run()
             print("firmamentum closed the connection", flush=True)
         except (ConnectionRefusedError, FileNotFoundError):
             pass
