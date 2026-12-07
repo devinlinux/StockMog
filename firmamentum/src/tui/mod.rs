@@ -39,6 +39,8 @@ use crate::state::{
 const FRAME: Duration = Duration::from_micros(16_667);
 const TABS: [&str; 5] = [ "FLIGHT", "MARKET", "MODEL", "ACCOUNT", "SYSTEMS" ];
 
+const SPEEDS: [f64; 5] = [1.0, 10.0, 60.0, 600.0, 0.0];
+
 pub struct App {
     tab: usize,
     selected: String,
@@ -47,21 +49,25 @@ pub struct App {
     frames: u64,
     frame_ms: f32,
     rates: VecDeque<f32>,
+    mode: Mode,
+    speed: f64,
+    prompt: Option<String>,
+    commands: UnboundedSender<Command>,
 }
 
 //  run the TUI until the user quits
 pub fn run(state: Shared, commands: UnboundedSender<Command>) -> anyhow::Result<()> {
     let mut terminal = ratatui::init();
-    let mut app = App::new();
+    let mut app = App::new(commands);
     let result = app.run(&mut terminal, &state);
 
     ratatui::restore();
-    let _ = commands.send(Command::Quit);
+    app.send(Command::Quit);
     result
 }
 
 impl App {
-    fn new() -> App {
+    fn new(commands: UnboundedSender<Command>) -> App {
         Self {
             tab: 0,
             selected: String::new(),
@@ -70,6 +76,10 @@ impl App {
             frames: 0,
             frame_ms: 0.0,
             rates: VecDeque::new(),
+            mode: Mode::Live,
+            speed: 0.0,
+            prompt: None,
+            commands,
         }
     }
 
@@ -91,6 +101,7 @@ impl App {
 
     fn draw(&mut self, buf: &mut Buffer, st: &State) {
         buf.set_style(buf.area, fg(theme::TEXT));
+        (self.mode, self.speed) = (st.mode, st.replay_speed);
 
         self.frames += 1;
         if self.frames % 15 == 0 {
@@ -112,7 +123,7 @@ impl App {
             _ => {}
         }
 
-        text(buf, footer, 0, 0, "1-5 TAB    ↑↓ SELECT    Q QUIT", fg(theme::DIM));
+        self.footer(buf, footer);
     }
 
     //  render the header with the name, mode, clock, countdown, status lights, and tab bar
@@ -141,6 +152,22 @@ impl App {
         lights.extend(self.light("MODEL", model));
         Line::from(lights).right_aligned().render(Rect { height: 1, ..area }, buf);
 
+        if st.mode == Mode::Replay {
+            let playing = if st.finished {
+                "FINISHED"
+            } else if st.paused {
+                "PAUSED"
+            } else {
+                "PLAYING"
+            };
+
+            let speed = if st.replay_speed > 0.0 { format!("{:.0}x", st.replay_speed) } else { "MAX".into() };
+            let label = format!("{playing}  {speed}  {:.0} %  ", st.replay_progress * 100.0);
+            let x = area.width.saturating_sub(24);
+            text(buf, area, x.saturating_sub(label.len() as u16), 2, &label, fg(theme::DIM));
+            widgets::bar(buf, area, x, 2, 24, st.replay_progress, theme::ACCENT);
+        }
+
         text(buf, area, 0, 3, &"─".repeat(area.width as usize), fg(theme::FAINT));
         let mut x = 0;
         for (i, name) in TABS.iter().enumerate() {
@@ -153,6 +180,22 @@ impl App {
             }
             x += label.len() as u16 + 4;
         }
+    }
+
+    //  the keys that work right now or the amount being typed for a manual buy
+    fn footer(&self, buf: &mut Buffer, area: Rect) {
+        if let Some(dollars) = &self.prompt {
+            let ask = format!("BUY {}   USD {dollars}▏    ENTER CONFIRM    ESC CANCEL", self.selected);
+            return text(buf, area, 0, 0, &ask, fg(theme::ACCENT));
+        }
+
+        let extra = match self.mode {
+            Mode::Live => String::new(),
+            Mode::Replay => "    SPACE PAUSE    + - SPEED".into(),
+            Mode::Standalone => format!("    B BUY {0}    S SELL {0}", self.selected),
+        };
+
+        text(buf, area, 0, 0, &format!("1-5 TAB    ↑↓ SELECT    Q QUIT{extra}"), fg(theme::DIM));
     }
 
     //  simple status light
@@ -182,7 +225,42 @@ impl App {
         }
     }
 
+    //  the engine may have already stopped
+    fn send(&self, command: Command) {
+        let _ = self.commands.send(command);
+    }
+
+    fn change_speed(&self, step: isize) {
+        let at = SPEEDS.iter().position(|speed| *speed == self.speed).unwrap_or(0) as isize;
+        self.send(Command::SetSpeed(SPEEDS[(at + step).clamp(0, SPEEDS.len() as isize - 1) as usize]));
+    }
+
+    fn on_prompt_key(&mut self, key: KeyCode, mut dollars: String) {
+        match key {
+            KeyCode::Char(c) if c.is_ascii_digit() || c == '.' => dollars.push(c),
+            KeyCode::Backspace => drop(dollars.pop()),
+            KeyCode::Esc => return,
+            KeyCode::Enter => {
+                if let Ok(dollars) = dollars.parse() {
+                    self.send(Command::Buy { sym: self.selected.clone(), dollars });
+                }
+                return;
+            }
+            _ => {}
+        }
+
+        self.prompt = Some(dollars);
+    }
+
     fn on_key(&mut self, key: KeyEvent) -> bool {
+        if let Some(dollars) = self.prompt.take() {
+            self.on_prompt_key(key.code, dollars);
+            return false;
+        }
+
+        let replay = self.mode == Mode::Replay;
+        let manual = self.mode == Mode::Standalone && !self.selected.is_empty();
+
         match key.code {
             KeyCode::Char('q') => return true,
             KeyCode::Char('c') if key.modifiers.contains(KeyModifiers::CONTROL) => return true,
@@ -192,6 +270,11 @@ impl App {
             KeyCode::Down => self.select(1),
             KeyCode::PageUp => self.select(-15),
             KeyCode::PageDown => self.select(15),
+            KeyCode::Char(' ') if replay => self.send(Command::TogglePause),
+            KeyCode::Char('+' | '=') if replay => self.change_speed(1),
+            KeyCode::Char('-') if replay => self.change_speed(-1),
+            KeyCode::Char('b') if manual => self.prompt = Some(String::new()),
+            KeyCode::Char('s') if manual => self.send(Command::Sell { sym: self.selected.clone() }),
             _ => {}
         }
         false
