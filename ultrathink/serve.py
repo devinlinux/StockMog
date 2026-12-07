@@ -1,7 +1,6 @@
 import datetime as dt
 import pickle
 import socket
-import subprocess
 import sys
 import threading
 import time
@@ -46,7 +45,6 @@ class Server:
         self.pending = {}  # orders sent and not finished
         self.n_orders = 0
         self.thoughts = []
-        self.gpu = dict(util=0.0, mem=0.0, temp=0.0)
 
         self.state = "idle"
         self.day = None
@@ -64,7 +62,6 @@ class Server:
         self.sell_at = None  # when to sell at the quote after cancelling auction orders
         self.thought = None  # the reasoning network's trace for today's decision
         self.trace = {}  # that trace as telemetry for the TUI
-        threading.Thread(target=self.poll_gpu, daemon=True).start()
 
     def send(self, message):
         self.sock.sendall(orjson.dumps(message, option=orjson.OPT_SERIALIZE_NUMPY) + b"\n")
@@ -95,18 +92,6 @@ class Server:
     def held(self):
         positions = self.account.get("positions", [])
         return [p for p in positions if p["sym"] in self.tradable and p["qty"] > 0]
-
-    def poll_gpu(self):
-        query = "--query-gpu=utilization.gpu,memory.used,temperature.gpu"
-        command = ["nvidia-smi", query, "--format=csv,noheader,nounits"]
-        while True:
-            try:
-                out = subprocess.run(command, capture_output=True, text=True, timeout=5).stdout
-                util, mem, temp = (float(x) for x in out.strip().split(","))
-                self.gpu = dict(util=util, mem=mem, temp=temp)
-            except Exception:
-                pass  # no nvidia gpu on this machine
-            time.sleep(3)
 
     def run(self):
         last_second = None
@@ -421,9 +406,6 @@ class Server:
                 params=self.advisor.params if self.advisor else 0,
                 infer_ms=self.thought["ms"] if self.thought else 0.0,
                 decisions=self.n_orders,
-                gpu_util=self.gpu["util"] / 100.0,
-                gpu_mem_mb=self.gpu["mem"],
-                gpu_temp_c=self.gpu["temp"],
                 status=STATUS[self.state],
             )
         )
