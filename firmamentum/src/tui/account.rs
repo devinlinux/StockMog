@@ -3,64 +3,43 @@ use ratatui::buffer::Buffer;
 use ratatui::layout::{ Constraint, Layout, Rect };
 
 use super::theme::{ self, fg };
-use super::widgets::{
-    self,
-    columns,
-    money,
-    readout,
-    section,
-    text,
-};
-use crate::state::{Side, State};
+use super::widgets::{ self, money, section, text };
+use crate::state::{ Side, State };
 
 pub fn draw(buf: &mut Buffer, area: Rect, st: &State) {
-    let account = &st.account;
-    let invested: f64 = account.positions.iter().map(|position| position.mkt_value).sum();
-    let settling: f64 = account.cash_unsettled.iter().map(|(amount, _)| amount).sum();
-    let total = widgets::change(account.equity, account.start_cash);
-    let rows = [Constraint::Length(4), Constraint::Length(5), Constraint::Fill(1)];
-    let [top, split, rest] = Layout::vertical(rows).areas(area);
+    let [split, rest] = Layout::vertical([Constraint::Length(5), Constraint::Fill(1)]).areas(area);
     let halves = [Constraint::Percentage(50), Constraint::Fill(1)];
     let [left, right] = Layout::horizontal(halves).spacing(5).areas(rest);
     let [holdings, pending] = Layout::vertical(halves).areas(left);
 
-    let [c1, c2, c3, c4, c5] = columns(top);
-    readout(buf, c1, "EQUITY", &money(account.equity), "USD", theme::TEXT);
-    readout(buf, c2, "INVESTED", &money(invested), "USD", theme::TEXT);
-    readout(buf, c3, "CASH SETTLED", &money(account.cash_settled), "USD", theme::TEXT);
-    readout(buf, c4, "CASH SETTLING", &money(settling), "USD", theme::TEXT);
-    readout(buf, c5, "SINCE START", &format!("{total:+.2}"), "%", theme::sign(total));
-    allocation(buf, split, st, invested, settling);
+    allocation(buf, split, st);
     positions(buf, holdings, st);
     settlement(buf, pending, st);
     orders(buf, right, st);
 }
 
-//  one bar for the entire account with invested, settled cash, and cash in the process of settling
-fn allocation(buf: &mut Buffer, area: Rect, st: &State, invested: f64, settling: f64) {
+//  one bar to understand entire account with investments, settled cash, and cash to be settled
+fn allocation(buf: &mut Buffer, area: Rect, st: &State) {
     let area = section(buf, area, "ALLOCATION");
-    let settled = st.account.cash_settled;
-    let whole = (invested + settled + settling).max(1e-9);
+    let account = &st.account;
+    let invested: f64 = account.positions.iter().map(|position| position.mkt_value).sum();
+    let settling: f64 = account.cash_unsettled.iter().map(|(amount, _)| amount).sum();
+    let whole = (invested + account.cash_settled + settling).max(1e-9);
+
     let parts = [
         ("INVESTED", invested, theme::ACCENT),
-        ("SETTLED", settled, theme::TEXT),
+        ("SETTLED", account.cash_settled, theme::TEXT),
         ("SETTLING", settling, theme::CAUTION),
     ];
+
     let mut x = 0;
     for (i, (name, amount, color)) in parts.into_iter().enumerate() {
         let width = (amount / whole * area.width as f64).round() as u16;
         text(buf, area, x, 0, &"━".repeat(width as usize), fg(color));
         x += width;
-        let legend = i as u16 * 24;
-        text(buf, area, legend, 1, "●", fg(color));
-        text(
-            buf,
-            area,
-            legend + 2,
-            1,
-            &format!("{name} {:.0} %", (amount / whole * 100.0).abs()),
-            fg(theme::DIM),
-        );
+        let legend = format!("{name}  {} USD  {:.0} %", money(amount), (amount / whole * 100.0).abs());
+        text(buf, area, i as u16 * 38, 1, "●", fg(color));
+        text(buf, area, i as u16 * 38 + 2, 1, &legend, fg(theme::DIM));
     }
 }
 

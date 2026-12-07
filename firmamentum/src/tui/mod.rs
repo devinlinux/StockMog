@@ -9,7 +9,6 @@ mod systems;
 
 //  imports
 use std::time::{ Duration, Instant };
-use std::collections::VecDeque;
 
 use ratatui::buffer::Buffer;
 use ratatui::crossterm::event::{
@@ -23,6 +22,7 @@ use ratatui::crossterm::event::{
 use ratatui::layout::{ Constraint, Layout, Margin, Rect };
 use ratatui::text::{ Line, Span };
 use ratatui::widgets::Widget;
+use ratatui::DefaultTerminal;
 
 use tokio::sync::mpsc::UnboundedSender;
 
@@ -41,47 +41,37 @@ const TABS: [&str; 5] = [ "FLIGHT", "MARKET", "MODEL", "ACCOUNT", "SYSTEMS" ];
 
 const SPEEDS: [f64; 5] = [1.0, 10.0, 60.0, 600.0, 0.0];
 
+type Commands = UnboundedSender<Command>;
+
+#[derive(Default)]
 pub struct App {
     tab: usize,
     selected: String,
     listed: Vec<String>,
     frames: u64,
     frame_ms: f32,
-    rates: VecDeque<f32>,
     mode: Mode,
     speed: f64,
     prompt: Option<String>,
-    commands: UnboundedSender<Command>,
 }
 
 //  run the TUI until the user quits
 pub fn run(state: Shared, commands: UnboundedSender<Command>) -> anyhow::Result<()> {
     let mut terminal = ratatui::init();
-    let mut app = App::new(commands);
-    let result = app.run(&mut terminal, &state);
-
+    let result = App::default().run(&mut terminal, &state, &commands);
     ratatui::restore();
-    app.send(Command::Quit);
+
+    let _ = commands.send(Command::Quit);
     result
 }
 
 impl App {
-    fn new(commands: UnboundedSender<Command>) -> App {
-        Self {
-            tab: 0,
-            selected: String::new(),
-            listed: Vec::new(),
-            frames: 0,
-            frame_ms: 0.0,
-            rates: VecDeque::new(),
-            mode: Mode::Live,
-            speed: 0.0,
-            prompt: None,
-            commands,
-        }
-    }
-
-    fn run(&mut self, terminal: &mut ratatui::DefaultTerminal, state: &Shared) -> anyhow::Result<()> {
+    fn run(
+        &mut self,
+        terminal: &mut DefaultTerminal,
+        state: &Shared,
+        commands: &Commands,
+    ) -> anyhow::Result<()> {
         loop {
             let frame_start = Instant::now();
             terminal.draw(|frame| self.draw(frame.buffer_mut(), &state.read()))?;
@@ -89,7 +79,7 @@ impl App {
 
             while event::poll(FRAME.saturating_sub(frame_start.elapsed()))? {
                 if let Event::Key(key) = event::read()? {
-                    if key.kind == KeyEventKind::Press && self.on_key(key) {
+                    if key.kind == KeyEventKind::Press && self.on_key(key, commands) {
                         return Ok(());
                     }
                 }
@@ -102,10 +92,6 @@ impl App {
         (self.mode, self.speed) = (st.mode, st.replay_speed);
 
         self.frames += 1;
-        if self.frames % 15 == 0 {
-            self.rates.push_back(st.feed.messages_per_sec);
-            self.rates.drain(..self.rates.len().saturating_sub(60));
-        }
 
         let page = buf.area.inner(Margin::new(3, 1));
         let rows = [Constraint::Length(5), Constraint::Fill(1), Constraint::Length(1)];
@@ -218,36 +204,32 @@ impl App {
         }
     }
 
-    //  the engine may have already stopped
-    fn send(&self, command: Command) {
-        let _ = self.commands.send(command);
-    }
-
-    fn change_speed(&self, step: isize) {
+    fn next_speed(&self, step: isize) -> f64 {
         let at = SPEEDS.iter().position(|speed| *speed == self.speed).unwrap_or(0) as isize;
-        self.send(Command::SetSpeed(SPEEDS[(at + step).clamp(0, SPEEDS.len() as isize - 1) as usize]));
+        SPEEDS[(at + step).clamp(0, SPEEDS.len() as isize - 1) as usize]
     }
 
-    fn on_prompt_key(&mut self, key: KeyCode, mut dollars: String) {
+    fn on_prompt_key(&mut self, key: KeyCode, mut dollars: String) -> Option<Command> {
         match key {
             KeyCode::Char(c) if c.is_ascii_digit() || c == '.' => dollars.push(c),
             KeyCode::Backspace => drop(dollars.pop()),
-            KeyCode::Esc => return,
+            KeyCode::Esc => return None,
             KeyCode::Enter => {
-                if let Ok(dollars) = dollars.parse() {
-                    self.send(Command::Buy { sym: self.selected.clone(), dollars });
-                }
-                return;
+                let sym = self.selected.clone();
+                return dollars.parse().ok().map(|dollars| Command::Buy { sym, dollars });
             }
             _ => {}
         }
 
         self.prompt = Some(dollars);
+        None
     }
 
-    fn on_key(&mut self, key: KeyEvent) -> bool {
+    fn on_key(&mut self, key: KeyEvent, commands: &Commands) -> bool {
+        //  the engine may have already stopped
+        let send = |command| drop(commands.send(command));
         if let Some(dollars) = self.prompt.take() {
-            self.on_prompt_key(key.code, dollars);
+            self.on_prompt_key(key.code, dollars).map(send);
             return false;
         }
 
@@ -263,11 +245,11 @@ impl App {
             KeyCode::Down => self.select(1),
             KeyCode::PageUp => self.select(-15),
             KeyCode::PageDown => self.select(15),
-            KeyCode::Char(' ') if replay => self.send(Command::TogglePause),
-            KeyCode::Char('+' | '=') if replay => self.change_speed(1),
-            KeyCode::Char('-') if replay => self.change_speed(-1),
+            KeyCode::Char(' ') if replay => send(Command::TogglePause),
+            KeyCode::Char('+' | '=') if replay => send(Command::SetSpeed(self.next_speed(1))),
+            KeyCode::Char('-') if replay => send(Command::SetSpeed(self.next_speed(-1))),
             KeyCode::Char('b') if manual => self.prompt = Some(String::new()),
-            KeyCode::Char('s') if manual => self.send(Command::Sell { sym: self.selected.clone() }),
+            KeyCode::Char('s') if manual => send(Command::Sell { sym: self.selected.clone() }),
             _ => {}
         }
         false

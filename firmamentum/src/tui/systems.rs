@@ -10,7 +10,6 @@ use super::widgets::{
     columns,
     compact,
     section,
-    sparkline,
     text
 };
 use super::{ model, App };
@@ -20,7 +19,7 @@ use crate::state::State;
 const GPU_MEMORY_MB: f32 = 8192.0;
 
 pub fn draw(buf: &mut Buffer, area: Rect, st: &State, app: &App) {
-    let [top, log] = Layout::vertical([Constraint::Length(10), Constraint::Fill(1)]).areas(area);
+    let [top, log] = Layout::vertical([Constraint::Length(9), Constraint::Fill(1)]).areas(area);
     let [feed, process, gpu, console] = columns(top);
     let m = &st.model;
 
@@ -35,12 +34,10 @@ pub fn draw(buf: &mut Buffer, area: Rect, st: &State, app: &App) {
     } else {
         theme::TEXT
     };
-    let rates: Vec<f32> = app.rates.iter().copied().collect();
     row(buf, feed, 0, "LINK", link, color);
     row(buf, feed, 1, "MESSAGES", &compact(st.feed.messages as f64), theme::TEXT);
     row(buf, feed, 2, "RATE", &format!("{:.0} /s", st.feed.messages_per_sec), theme::TEXT);
-    row(buf, feed, 3, "", &sparkline(&rates, 30), theme::ACCENT);
-    row(buf, feed, 4, "LAG", &format!("{lag:.0} ms"), late);
+    row(buf, feed, 3, "LAG", &format!("{lag:.0} ms"), late);
 
     let process = section(buf, process, "MODEL PROCESS");
     let (doing, color) = model::activity(st, app);
@@ -72,8 +69,7 @@ pub fn draw(buf: &mut Buffer, area: Rect, st: &State, app: &App) {
 
     let console = section(buf, console, "CONSOLE");
     row(buf, console, 0, "FRAME", &format!("{:.1} ms of 16.7", app.frame_ms), theme::TEXT);
-    row(buf, console, 1, "FRAMES", &compact(app.frames as f64), theme::TEXT);
-    row(buf, console, 2, "TERMINAL", &format!("{} x {}", buf.area.width, buf.area.height), theme::TEXT);
+    row(buf, console, 1, "TERMINAL", &format!("{} x {}", buf.area.width, buf.area.height), theme::TEXT);
 
     let log = section(buf, log, "LOG");
     for (row, (t, line)) in st.log.iter().rev().take(log.height as usize).enumerate() {
