@@ -86,6 +86,7 @@ struct Engine {
 
     second: Ns,
     day: i32,
+    counted: u64,
     manual_orders: u32,
 
     quote_requests: Option<UnboundedSender<String>>,
@@ -98,6 +99,7 @@ struct QuoteMessage {
     S: String,
     bp: f64,
     ap: f64,
+    t: chrono::DateTime<chrono::Utc>,
 }
 #[derive(Deserialize)]
 #[allow(non_snake_case)]
@@ -146,6 +148,7 @@ impl Engine {
             pace: None,
             second: 0,
             day: 0,
+            counted: 0,
             manual_orders: 0,
             quote_requests: None,
             quit: false,
@@ -157,6 +160,7 @@ impl Engine {
             self.wait_for_event();
         }
         let (start, end) = replay::bounds(dir)?;
+        self.state.write().feed.connected = true;
         replay::play(dir, |t, kind, body| {
             self.close_slices_before(t);
             self.wait_for_playback_time(t);
@@ -170,7 +174,7 @@ impl Engine {
     }
 
     fn wait_for_event(&mut self) {
-        if let Ok(event) = self.events.recv_timeout(Duration::from_millis(50)) {
+        if let Ok(event) = self.events.recv_timeout(Duration::from_millis(10)) {
             self.handle(event);
         }
     }
@@ -201,15 +205,18 @@ impl Engine {
 
     //  hold a recorded message back until its time has come
     fn wait_for_playback_time(&mut self, t: Ns) {
+        //  skip the night
+        if t - self.state.read().now > 60 * SECOND {
+            self.pace = None;
+        }
+
         loop {
             let (speed, paused) = (self.state.read().replay_speed, self.state.read().paused);
-            if speed <= 0.0 && !paused {
+            if !paused && speed <= 0.0 {
                 return self.pace = None;
             }
             let (wall, market) = *self.pace.get_or_insert((Instant::now(), t));
-            let due = wall + Duration::from_nanos(((t - market) as f64 / speed.max(1e-9)) as u64);
-            // Gaps of more than a minute (nights) are skipped instead of waited out.
-            if !paused && (Instant::now() >= due || t - market > 60 * SECOND * speed.ceil() as Ns) {
+            if !paused && wall.elapsed().as_nanos() as f64 * speed >= (t - market) as f64 {
                 return;
             }
             self.wait_for_event();
@@ -251,6 +258,7 @@ impl Engine {
                 let Ok(m) = serde_json::from_str::<QuoteMessage>(body) else { return };
                 let q = quote(&mut state.quotes, &m.S);
                 (q.bid, q.ask) = (m.bp, m.ap);
+                state.feed.lag_ms = (t - m.t.timestamp_nanos_opt().unwrap_or(t)) as f32 / 1e6;
                 if self.watched.contains(&m.S) {
                     drop(state);
                     self.send(json!({"type": "quote", "t": t, "sym": m.S, "bid": m.bp, "bsz": 0.0, "ask": m.ap, "asz": 0.0}));
@@ -308,6 +316,8 @@ impl Engine {
         (state.session, state.next_open, state.next_close) =
             (clock::session(t), clock::next_open(t), clock::next_close(t));
         state.account = self.exchange.account(&state.quotes, t);
+        state.feed.messages_per_sec = (state.feed.messages - self.counted) as f32;
+        self.counted = state.feed.messages;
         if state.equity_curve.last().is_none_or(|(last, _)| t - last >= 60 * SECOND) {
             let equity = state.account.equity;
             state.equity_curve.push((t, equity));

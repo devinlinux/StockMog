@@ -36,6 +36,10 @@ fn open_of(day: NaiveDate) -> Ns {
     at(day, 9, 30)
 }
 
+pub fn open_today(t: Ns) -> Ns {
+    open_of(new_york(t).date_naive())
+}
+
 fn close_of(day: NaiveDate) -> Ns {
     at(day, if EARLY_CLOSES.contains(&ymd(day)) { 13 } else { 16 }, 0)
 }

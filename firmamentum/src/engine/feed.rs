@@ -1,4 +1,5 @@
 //  imports
+use std::collections::HashSet;
 use std::fs::{ File, OpenOptions };
 use std::io::Write;
 use std::path::{ Path, PathBuf };
@@ -14,9 +15,13 @@ use tokio::sync::mpsc::{ unbounded_channel, UnboundedReceiver, UnboundedSender }
 use tokio_tungstenite::tungstenite::Message;
 
 use super::{ clock, Event };
-use crate::state::{ Ns, Shared };
+use crate::state::{ Ns, Session, Shared };
 
 const STREAM: &str = "wss://stream.data.alpaca.markets/v2/iex";
+const AUCTIONS: &str = "https://data.alpaca.markets/v2/stocks/auctions";
+
+//  free AP ireleases auction prices 15 minutes late :(
+const AUCTION_DELAY: Ns = 905 * 1000000000;
 
 //  free api allows for quoting 30 symbols at a time
 const QUOTE_LIMIT: usize = 30;
@@ -91,6 +96,8 @@ pub fn start(
     let watched = Arc::new(Mutex::new(vec!["SPY".to_string(), "QQQ".to_string()]));
     let (requests, mut inbox) = unbounded_channel();
 
+    let poller = (key.clone(), secret.clone(), watched.clone(), sink.clone());
+    std::thread::spawn(move || opening_prices(&poller.0, &poller.1, &poller.2, &poller.3));
     std::thread::spawn(move || {
         let runtime =
             tokio::runtime::Builder::new_current_thread().enable_all().build().expect("tokio runtime");
@@ -162,4 +169,48 @@ async fn stream(
     };
     let result: Result<()> = session.await;
     result.expect_err("a session only ends with an error")
+}
+
+//  ask for the official opening price of every watched symbol once the free api releases it
+fn opening_prices(key: &str, secret: &str, watched: &Mutex<Vec<String>>, sink: &Sink) {
+    let mut done: HashSet<(Ns, String)> = HashSet::new();
+    loop {
+        std::thread::sleep(Duration::from_secs(20));
+        let (t, open) = (now(), clock::open_today(now()));
+        if clock::session(t) != Session::Open || t < open + AUCTION_DELAY {
+            continue;
+        }
+        let wanted: Vec<String> = watched
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|sym| !done.contains(&(open, sym.to_string())))
+            .cloned()
+            .collect();
+        let rfc3339 =
+            |t: Ns| chrono::DateTime::from_timestamp_nanos(t).format("%Y-%m-%dT%H:%M:%SZ").to_string();
+        let (start, end) = (rfc3339(open - 60_000_000_000), rfc3339(t - AUCTION_DELAY));
+        let url = format!("{AUCTIONS}?symbols={}&start={start}&end={end}&limit=1000", wanted.join(","));
+        let request = ureq::get(&url).set("APCA-API-KEY-ID", key).set("APCA-API-SECRET-KEY", secret);
+        let Some(body) = request.call().ok().and_then(|response| response.into_json::<Value>().ok()) else {
+            continue;
+        };
+        for sym in wanted {
+            if let Some((px, size)) = opening_cross(&body["auctions"][&sym]) {
+                sink.push("a", &json!({"T": "a", "S": sym, "p": px, "s": size}).to_string());
+                done.insert((open, sym));
+            }
+        }
+    }
+}
+
+//  the opening cross among the symbol's auction
+fn opening_cross(days: &Value) -> Option<(f64, f64)> {
+    let prints: Vec<&Value> =
+        days.as_array()?.iter().filter_map(|day| day["o"].as_array()).flatten().collect();
+    ["O", "Q"].iter().find_map(|flag| {
+        let flagged = prints.iter().filter(|print| print["c"] == *flag);
+        let sized = flagged.filter_map(|print| Some((print["p"].as_f64()?, print["s"].as_f64()?)));
+        sized.filter(|(px, _)| *px > 0.0).max_by(|a, b| a.1.total_cmp(&b.1))
+    })
 }
