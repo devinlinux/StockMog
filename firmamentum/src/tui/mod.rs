@@ -1,29 +1,52 @@
 //  modules
+mod theme;
+mod widgets;
 
 //  imports
 use std::time::{Duration, Instant};
-use tokio::sync::mpsc::UnboundedSender;
-use ratatui::buffer::Buffer;
-use ratatui::crossterm::event::{self, Event, KeyCode, KeyEventKind};
-use crate::state::{ Command, Shared, State };
 
-//  60fps
+use ratatui::buffer::Buffer;
+use ratatui::crossterm::event::{self, Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
+use ratatui::layout::{Constraint, Layout, Margin, Rect};
+use ratatui::text::{Line, Span};
+use ratatui::widgets::Widget;
+
+use tokio::sync::mpsc::UnboundedSender;
+use widgets::text;
+
+use theme::{bold, fg};
+use crate::state::{
+    Command,
+    Mode,
+    Session,
+    Shared,
+    State
+};
+
 const FRAME: Duration = Duration::from_micros(16_667);
+const TABS: [&str; 5] = [ "FLIGHT", "MARKET", "MODEL", "ACCOUNT", "SYSTEMS" ];
 
 pub struct App {
+    tab: usize,
     started: Instant,
 }
 
+//  run the TUI until the user quits
 pub fn run(state: Shared, commands: UnboundedSender<Command>) -> anyhow::Result<()> {
     let mut terminal = ratatui::init();
-    let mut app = App { started: Instant::now() };
+    let mut app = App::new();
     let result = app.run(&mut terminal, &state);
+
     ratatui::restore();
     let _ = commands.send(Command::Quit);
     result
 }
 
 impl App {
+    fn new() -> Self {
+        Self { tab: 0, started: Instant::now() }
+    }
+
     fn run(&mut self, terminal: &mut ratatui::DefaultTerminal, state: &Shared) -> anyhow::Result<()> {
         loop {
             let frame_start = Instant::now();
@@ -31,7 +54,7 @@ impl App {
 
             while event::poll(FRAME.saturating_sub(frame_start.elapsed()))? {
                 if let Event::Key(key) = event::read()? {
-                    if key.kind == KeyEventKind::Press && self.on_key(key.code) {
+                    if key.kind == KeyEventKind::Press && self.on_key(key) {
                         return Ok(());
                     }
                 }
@@ -39,12 +62,94 @@ impl App {
         }
     }
 
-    fn draw(&mut self, buf: &mut Buffer, _state: &State) {
-        let seconds = self.started.elapsed().as_secs();
-        buf.set_string(2, 1, format!("FIRMAMENTUM  up {seconds} s"), ratatui::style::Style::default());
+    fn draw(&mut self, buf: &mut Buffer, st: &State) {
+        buf.set_style(buf.area, fg(theme::TEXT));
+        let page = buf.area.inner(Margin::new(3, 1));
+        let rows = [Constraint::Length(5), Constraint::Fill(1), Constraint::Length(1)];
+        let [header, _body, footer] = Layout::vertical(rows).areas(page);
+        self.header(buf, header, st);
+        text(buf, footer, 0, 0, "1-5 TAB    Q QUIT", fg(theme::DIM));
     }
 
-    fn on_key(&mut self, key: KeyCode) -> bool {
-        matches!(key, KeyCode::Char('q') | KeyCode::Esc)
+    //  render the header with the name, mode, clock, countdown, status lights, and tab bar
+    fn header(&self, buf: &mut Buffer, area: Rect, st: &State) {
+        let mode = match st.mode {
+            Mode::Live => "LIVE",
+            Mode::Standalone => "STANDALONE",
+            Mode::Replay => "REPLAY",
+        };
+        let session = match st.session {
+            Session::Closed => "CLOSED",
+            Session::Pre => "PRE-MARKET",
+            Session::Open => "OPEN",
+            Session::Post => "AFTER HOURS",
+        };
+        text(buf, area, 0, 0, "FIRMAMENTUM", bold(theme::TEXT));
+        text(buf, area, 14, 0, mode, fg(theme::ACCENT));
+        text(buf, area, 28, 0, &format!("{} ET", widgets::clock(st.now)), bold(theme::TEXT));
+        text(buf, area, 42, 0, session, fg(theme::DIM));
+        if let Some((name, seconds)) = next_event(st) {
+            text(buf, area, 56, 0, &format!("T-{}", widgets::hms(seconds)), bold(theme::TEXT));
+            text(buf, area, 68, 0, name, fg(theme::DIM));
+        }
+        let model = (st.mode != Mode::Standalone).then_some(st.model.connected);
+        let mut lights = self.light("FEED", Some(st.feed.connected));
+        lights.extend(self.light("MODEL", model));
+        Line::from(lights).right_aligned().render(Rect { height: 1, ..area }, buf);
+
+        text(buf, area, 0, 3, &"─".repeat(area.width as usize), fg(theme::FAINT));
+        let mut x = 0;
+        for (i, name) in TABS.iter().enumerate() {
+            let label = format!("{} {name}", i + 1);
+            if i == self.tab {
+                text(buf, area, x, 2, &label, bold(theme::TEXT));
+                text(buf, area, x, 3, &"━".repeat(label.len()), fg(theme::ACCENT));
+            } else {
+                text(buf, area, x, 2, &label, fg(theme::DIM));
+            }
+            x += label.len() as u16 + 4;
+        }
     }
+
+    //  simple status light
+    fn light(&self, label: &'static str, go: Option<bool>) -> Vec<Span<'static>> {
+        let (word, color) = match go {
+            Some(true) => ("GO", theme::GO),
+            Some(false) => ("NO-GO", theme::blend(theme::FAINT, theme::CAUTION, 0.4 + 0.6 * self.pulse())),
+            None => ("OFF", theme::DIM),
+        };
+        vec![
+            Span::styled(format!("    {label} "), fg(theme::DIM)),
+            Span::styled(format!("● {word}"), fg(color)),
+        ]
+    }
+
+    //  basic pulsing animation
+    pub fn pulse(&self) -> f32 {
+        (self.started.elapsed().as_secs_f32() * 4.0).sin() * 0.5 + 0.5
+    }
+
+    fn on_key(&mut self, key: KeyEvent) -> bool {
+        match key.code {
+            KeyCode::Char('q') => return true,
+            KeyCode::Char('c') if key.modifiers.contains(KeyModifiers::CONTROL) => return true,
+            KeyCode::Char(digit @ '1'..='5') => self.tab = digit as usize - '1' as usize,
+            KeyCode::Tab => self.tab = (self.tab + 1) % TABS.len(),
+            _ => {}
+        }
+        false
+    }
+}
+
+//  the seconds until the next step of the trading day
+fn next_event(st: &State) -> Option<(&'static str, i64)> {
+    const SECOND: i64 = 1_000_000_000;
+    let events = if st.session == Session::Open {
+        let decide_in = 590 * 60 - widgets::minute_of_day(st.now) as i64 * 60 - (st.now / SECOND) % 60;
+        [("DECIDE AND BUY", decide_in), ("MARKET CLOSE", (st.next_close - st.now) / SECOND)]
+    } else {
+        let open_in = (st.next_open - st.now) / SECOND;
+        [("SELL AT THE OPEN", open_in - 600), ("MARKET OPEN", open_in)]
+    };
+    events.into_iter().find(|(_, seconds)| *seconds > 0 && st.now > 0)
 }
