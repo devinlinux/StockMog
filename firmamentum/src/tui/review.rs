@@ -88,6 +88,8 @@ fn tone_readout(buf: &mut Buffer, area: Rect, label: &str, tone: f32, headlines:
     if headlines == 0 {
         return readout(buf, area, label, "NO NEWS", "", theme::DIM);
     }
+
+    let tone = hundredths(tone);
     readout(buf, area, label, &format!("{tone:+.2}"), "", theme::sign(tone as f64));
     text(buf, area, 0, 2, &format!("{headlines} HEADLINES"), fg(theme::DIM));
 }
@@ -100,18 +102,20 @@ fn price_today(buf: &mut Buffer, area: Rect, st: &State, review: &Review) {
     }
 }
 
-//  the average tone of each day's headlines as bars around a zero line
+//  the average tone of each trading day's headlines as bars around a zero line
 fn tone_by_day(buf: &mut Buffer, area: Rect, review: &Review) {
     let area = section(buf, area, "NEWS TONE BY DAY");
     let days = &review.tone_by_day;
-    if days.is_empty() {
+    if days.is_empty() || review.headlines_month == 0 {
         return text(buf, area, 0, 0, "NO NEWS", fg(theme::FAINT));
     }
 
     //  rows above and below the zero line with the last row kept for the labels
     let side = area.height.saturating_sub(2) / 2;
-    let column = (area.width.saturating_sub(4) / days.len() as u16).clamp(1, 4);
-    let width = column * days.len() as u16;
+
+    //  every day gets the same share of the width with at most four columns
+    let width = area.width.saturating_sub(4).min(4 * days.len() as u16);
+    let column = |day: usize| 4 + (day * width as usize / days.len()) as u16;
     text(buf, area, 0, 0, "+1", fg(theme::DIM));
     text(buf, area, 0, 2 * side, "-1", fg(theme::DIM));
     text(buf, area, 4, side, &"─".repeat(width as usize), fg(theme::FAINT));
@@ -119,6 +123,7 @@ fn tone_by_day(buf: &mut Buffer, area: Rect, review: &Review) {
     for (day, tone) in days.iter().enumerate() {
         //  bar height in half rows so a tone of 1 fills its side
         let halves = (tone.abs().min(1.0) * 2.0 * side as f32).round() as u16;
+        let wide = (column(day + 1) - column(day)).saturating_sub(1).max(1) as usize;
         for row in 0..side {
             let filled = halves.saturating_sub(2 * row).min(2) as usize;
             let (glyph, y, color) = if *tone >= 0.0 {
@@ -126,12 +131,14 @@ fn tone_by_day(buf: &mut Buffer, area: Rect, review: &Review) {
             } else {
                 (["", "▀", "█"][filled], side + 1 + row, theme::FAULT)
             };
-            let bar = glyph.repeat(column.saturating_sub(1).max(1) as usize);
-            text(buf, area, 4 + day as u16 * column, y, &bar, fg(color));
+            text(buf, area, column(day), y, &glyph.repeat(wide), fg(color));
         }
     }
 
-    text(buf, area, 4, 2 * side + 1, &format!("{} DAYS AGO", days.len()), fg(theme::DIM));
+    let span = format!("{} TRADING DAYS", days.len());
+    if span.len() + 7 <= width as usize {
+        text(buf, area, 4, 2 * side + 1, &span, fg(theme::DIM));
+    }
     text(buf, area, (width + 4).saturating_sub(5), 2 * side + 1, "TODAY", fg(theme::DIM));
 }
 
@@ -174,9 +181,15 @@ fn fact_list(buf: &mut Buffer, area: Rect, review: &Review) {
     let area = section(buf, area, "FACTS");
     for (row, (label, value)) in review.facts.iter().enumerate() {
         let value = format!(" {value}");
-        let x = area.width.saturating_sub(value.chars().count() as u16);
-        text(buf, area, 0, row as u16, &label.to_uppercase(), fg(theme::DIM));
-        text(buf, area, x, row as u16, &value, fg(theme::TEXT));
+        let room = (area.width as usize).saturating_sub(value.chars().count());
+        let mut label = label.to_uppercase();
+
+        //  shorten a label that does not fit next to its value
+        if label.chars().count() > room {
+            label = label.chars().take(room.saturating_sub(1)).collect::<String>() + "…";
+        }
+        text(buf, area, 0, row as u16, &label, fg(theme::DIM));
+        text(buf, area, room as u16, row as u16, &value, fg(theme::TEXT));
     }
 }
 
@@ -200,7 +213,7 @@ fn headlines(buf: &mut Buffer, area: Rect, review: &Review) {
             _ => ("●", theme::DIM),
         };
         text(buf, area, 0, y, &widgets::time(*t, widgets::STAMP), fg(theme::DIM));
-        text(buf, area, 14, y, &format!("{mark} {tone:+.2}"), fg(color));
+        text(buf, area, 14, y, &format!("{mark} {:+.2}", hundredths(*tone)), fg(color));
 
         for line in &lines {
             y += 1;
@@ -208,6 +221,11 @@ fn headlines(buf: &mut Buffer, area: Rect, review: &Review) {
         }
         y += 2;
     }
+}
+
+//  a tone rounded to two decimals so one just below zero is not printed as -0.00
+fn hundredths(tone: f32) -> f32 {
+    (tone * 100.0).round() / 100.0 + 0.0
 }
 
 //  break a sentence at its spaces into lines of at most width characters
