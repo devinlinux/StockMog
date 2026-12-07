@@ -1,6 +1,7 @@
 cash = 10000.0                  # starting cash of the simulated account
 latency_ms = 250.0              # order sent to order at the exchange
 slippage_bp = 0.5               # cost added to each market fill
+half_spread_bp = 9.3            # a fill is never worse than the last price plus this
 model_command = ".venv/bin/python -m ultrathink.serve"
 socket = "data/firmamentum.sock"
 record_dir = "data/recordings"  # output directory for replays
