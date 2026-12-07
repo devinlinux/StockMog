@@ -73,7 +73,12 @@ fn equity_curve(buf: &mut Buffer, area: Rect, st: &State) {
     let area = section(buf, area, "EQUITY");
     let curve: Vec<(f64, f64)> = st.equity_curve.iter().enumerate().map(|(i, p)| (i as f64, p.1)).collect();
     let start = st.equity_curve.first().map_or(0, |point| point.0);
-    chart(buf, area, &[(&curve, theme::ACCENT)], [widgets::stamp(start), widgets::stamp(st.now)]);
+    chart(
+        buf,
+        area,
+        &[(&curve, theme::ACCENT)],
+        [widgets::time(start, widgets::STAMP), widgets::time(st.now, widgets::STAMP)],
+    );
 }
 
 //  today's price of the stock held against the price paid for it

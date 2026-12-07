@@ -17,6 +17,9 @@ use ratatui::widgets::{
 use crate::state::Ns;
 use super::theme::{ self, fg };
 
+pub const CLOCK: &str = "%H:%M:%S";
+pub const STAMP: &str = "%d %b %H:%M";
+
 pub fn text(buf: &mut Buffer, area: Rect, dx: u16, dy: u16, s: &str, style: Style) {
     if dx < area.width && dy < area.height {
         buf.set_stringn(area.x + dx, area.y + dy, s, (area.width - dx) as usize, style);
@@ -146,16 +149,10 @@ pub fn minute_of_day(t: Ns) -> u32 {
     time.hour() * 60 + time.minute()
 }
 
-pub fn stamp(t: Ns) -> String {
+//  a new york time in either CLOCK or STAMP format
+pub fn time(t: Ns, format: &str) -> String {
     match t {
-        t if t > 0 => new_york(t).format("%d %b %H:%M").to_string(),
-        _ => String::new(),
-    }
-}
-
-pub fn clock(t: Ns) -> String {
-    match t {
-        t if t > 0 => new_york(t).format("%H:%M:%S").to_string(),
+        t if t > 0 => new_york(t).format(format).to_string(),
         _ => "--:--:--".into(),
     }
 }

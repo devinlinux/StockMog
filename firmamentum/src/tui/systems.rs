@@ -77,7 +77,7 @@ pub fn draw(buf: &mut Buffer, area: Rect, st: &State, app: &App) {
 
     let log = section(buf, log, "LOG");
     for (row, (t, line)) in st.log.iter().rev().take(log.height as usize).enumerate() {
-        text(buf, log, 0, row as u16, &widgets::clock(*t), fg(theme::DIM));
+        text(buf, log, 0, row as u16, &widgets::time(*t, widgets::CLOCK), fg(theme::DIM));
         text(buf, log, 10, row as u16, line, fg(if row == 0 { theme::TEXT } else { theme::DIM }));
     }
 }

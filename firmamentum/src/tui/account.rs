@@ -89,7 +89,11 @@ fn settlement(buf: &mut Buffer, area: Rect, st: &State) {
     }
     for (row, (amount, settles)) in st.account.cash_unsettled.iter().enumerate() {
         let wait = widgets::hms((settles - st.now) / 1_000_000_000);
-        let line = format!("{:>11} USD    SETTLES {}    IN {wait}", money(*amount), widgets::stamp(*settles));
+        let line = format!(
+            "{:>11} USD    SETTLES {}    IN {wait}",
+            money(*amount),
+            widgets::time(*settles, widgets::STAMP)
+        );
         text(buf, area, 0, row as u16, &line, fg(theme::TEXT));
     }
 }
@@ -108,7 +112,7 @@ fn orders(buf: &mut Buffer, area: Rect, st: &State) {
             _ => theme::DIM,
         };
         let what = format!("{side:<5}{:<6}{:>10.4} @ {:>8.2}  {how}", order.sym, order.qty, order.fill_px);
-        text(buf, area, 0, row, &widgets::stamp(order.t), fg(theme::DIM));
+        text(buf, area, 0, row, &widgets::time(order.t, widgets::STAMP), fg(theme::DIM));
         text(buf, area, 14, row, &what, fg(theme::TEXT));
         text(buf, area, 57, row, &order.status.to_uppercase(), fg(outcome));
         text(buf, area, 67, row, &order.note, fg(theme::DIM));

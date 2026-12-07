@@ -154,7 +154,7 @@ pub fn thoughts(buf: &mut Buffer, area: Rect, st: &State) {
     let mut lines = Vec::new();
     for (age, (t, thought)) in st.model.thoughts.iter().rev().take(area.height as usize).enumerate() {
         let color = if age == 0 { theme::TEXT } else { theme::DIM };
-        let time = Span::styled(format!("{}  ", widgets::clock(*t)), fg(theme::FAINT));
+        let time = Span::styled(format!("{}  ", widgets::time(*t, widgets::CLOCK)), fg(theme::FAINT));
         lines.push(Line::from(vec![time, Span::styled(thought.as_str(), fg(color))]));
     }
     Paragraph::new(lines).wrap(Wrap { trim: false }).render(area, buf);

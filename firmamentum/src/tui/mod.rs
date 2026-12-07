@@ -27,7 +27,7 @@ use ratatui::widgets::Widget;
 use tokio::sync::mpsc::UnboundedSender;
 
 use theme::{bold, fg};
-use widgets::text;
+use widgets::{ text, CLOCK };
 use crate::state::{
     Command,
     Mode,
@@ -45,7 +45,6 @@ pub struct App {
     tab: usize,
     selected: String,
     listed: Vec<String>,
-    started: Instant,
     frames: u64,
     frame_ms: f32,
     rates: VecDeque<f32>,
@@ -72,7 +71,6 @@ impl App {
             tab: 0,
             selected: String::new(),
             listed: Vec::new(),
-            started: Instant::now(),
             frames: 0,
             frame_ms: 0.0,
             rates: VecDeque::new(),
@@ -128,11 +126,6 @@ impl App {
 
     //  render the header with the name, mode, clock, countdown, status lights, and tab bar
     fn header(&self, buf: &mut Buffer, area: Rect, st: &State) {
-        let mode = match st.mode {
-            Mode::Live => "LIVE",
-            Mode::Standalone => "STANDALONE",
-            Mode::Replay => "REPLAY",
-        };
         let session = match st.session {
             Session::Closed => "CLOSED",
             Session::Pre => "PRE-MARKET",
@@ -140,8 +133,8 @@ impl App {
             Session::Post => "AFTER HOURS",
         };
         text(buf, area, 0, 0, "FIRMAMENTUM", bold(theme::TEXT));
-        text(buf, area, 14, 0, mode, fg(theme::ACCENT));
-        text(buf, area, 28, 0, &format!("{} ET", widgets::clock(st.now)), bold(theme::TEXT));
+        text(buf, area, 14, 0, &format!("{:?}", st.mode).to_uppercase(), fg(theme::ACCENT));
+        text(buf, area, 28, 0, &format!("{} ET", widgets::time(st.now, CLOCK)), bold(theme::TEXT));
         text(buf, area, 42, 0, session, fg(theme::DIM));
         if let Some((name, seconds)) = next_event(st) {
             text(buf, area, 56, 0, &format!("T-{}", widgets::hms(seconds)), bold(theme::TEXT));
@@ -213,7 +206,7 @@ impl App {
 
     //  basic pulsing animation
     pub fn pulse(&self) -> f32 {
-        (self.started.elapsed().as_secs_f32() * 4.0).sin() * 0.5 + 0.5
+        (self.frames as f32 / 15.0).sin() * 0.5 + 0.5
     }
 
     fn select(&mut self, step: isize) {
