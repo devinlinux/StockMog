@@ -10,6 +10,8 @@ dependencies = [
     "lightgbm",
     "scikit-learn",
     "torch",
+    "transformers",
+    "polars",
     "matplotlib",
 ]
 
