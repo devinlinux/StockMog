@@ -14,7 +14,7 @@ ET = ZoneInfo("America/New_York")
 BARS_URL = "https://data.alpaca.markets/v2/stocks/bars"
 OPEN_TIME = dt.time(9, 30)
 DECISION_TIME = dt.time(9, 50)  # the close of bar SLOT
-HISTORY_DAYS = 72  # prior trading days kept for the rolling statistics
+HISTORY_DAYS = 82  # prior trading days kept for the rolling statistics
 
 def alpaca_headers():
     lines = [line.strip() for line in open(".env") if "=" in line and not line.startswith("#")]
@@ -121,9 +121,9 @@ class Today:
         history = {k: np.asarray(a, dtype=np.float32) for k, a in history.items()}
 
         # append for today
-        summary = features.daily_summary(history["o"], history["c"], history["v"])
+        self.summary = features.daily_summary(history["o"], history["c"], history["v"])
         blank = np.full((1, len(self.syms)), np.nan, np.float32)
-        self.ctx = features.daily_context(*(np.concatenate([a, blank]) for a in summary))
+        self.ctx = features.daily_context(*(np.concatenate([a, blank]) for a in self.summary))
         self.first_bars = {k: a[:, : features.N_BARS] for k, a in history.items()}
         no_volume = np.zeros((1, features.N_BARS, len(self.syms)), np.float32)
         self.avg_cum, self.avg_bar = features.volume_baseline(
