@@ -12,6 +12,7 @@ START = "2019-01-01"
 PANEL = features.PANEL
 IEX_FILE = f"{PANEL}/iex_open.npz"
 NEWS_FILE = "data/news/unified.parquet"
+SYMBOLS = os.path.join(os.path.dirname(__file__), "symbols.txt")
 
 def pages(client, params):
     params = dict(params, feed="sip", adjustment="all", limit=10000, sort="asc")
@@ -47,7 +48,7 @@ def five_minute_bars(client, syms, dates, start=START):
 
 def panel():
     client = httpx.Client(timeout=60, headers=live.alpaca_headers())
-    syms = sorted(json.load(open("data/universe.json")))
+    syms = open(SYMBOLS).read().split()
     calendar = pages(client, dict(symbols="SPY", timeframe="1Day", start=START))
     days = [bar["t"][:10] for page in calendar for bar in page.get("SPY", [])]
     dates = np.array([int(day.replace("-", "")) for day in days], dtype=np.int32)
