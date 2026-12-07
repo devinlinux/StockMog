@@ -83,7 +83,6 @@ impl Exchange {
     pub fn submit(&mut self, mut order: Order, dollars: Option<f64>, now: Ns) -> Order {
         let sell = order.side == Side::Sell;
         let reject = if order.at_open {
-            // A lot bought with unsettled cash unlocks exactly at the open, so it may be sold there.
             let open = clock::next_open(now);
             order.qty = order.qty.min(self.sellable(&order.sym, open));
             if !sell || order.qty <= 0.0 {
