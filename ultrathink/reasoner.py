@@ -11,7 +11,57 @@ MODEL_PATH = "data/models/live_model.pt"
 HISTORY_DAYS = 20
 HEADLINE_NUMBERS = 12
 EVIDENCE = ["opening features", "opening bars", "20-day history", "SEC filings", "news summary"]
-SWITCHED_OFF = 3  # the sec filings slot which isn't part of this program
+EMPTY_PLACE = 3  # the filings place which is always hidden
+EVIDENCE_DROP = 0.25  # training hides each kind of evidence except the features this often
+HEADLINE_DROP = 0.15
+
+# the overnight move, the session move, and dollars traded against the usual for each past day
+# and stock, plus the usual dollars as the median of the 60 days before each day and the next
+def daily_moves(day_open, day_close, dollars):
+    day_open, day_close, dollars = (a.astype(np.float64) for a in (day_open, day_close, dollars))
+    n_days, n_stocks = dollars.shape
+    usual = np.full((n_days + 1, n_stocks), np.nan)
+    moves = np.full((n_days, n_stocks, 3), np.nan)
+
+    with np.errstate(all="ignore"):
+        for d in range(60, n_days + 1):
+            usual[d] = np.nanmedian(dollars[d - 60 : d], 0)
+        moves[1:, :, 0] = np.log(day_open[1:] / day_close[:-1])
+        moves[:, :, 1] = np.log(day_close / day_open)
+        moves[:, :, 2] = np.log(dollars / usual[:-1])
+    return moves, usual
+
+# the network's inputs for the stocks idx of one day, built the same way in training and live
+def day_tensors(idx, ranks, bars, moves, vol, usual, news, device):
+    shape = np.zeros((len(vol), SLOT + 1, 3), np.float32)
+    history = moves.transpose(1, 0, 2).copy()
+
+    with np.errstate(all="ignore"):
+        history[:, :, :2] /= vol[:, None, None]
+        for s in range(SLOT + 1):
+            dollars = bars["v"][s] * bars["c"][s]
+            shape[:, s, 0] = np.log(bars["c"][s] / bars["o"][0]) / vol
+            shape[:, s, 1] = np.log(bars["h"][s] / bars["l"][s]) / vol
+
+            # iex prints about 3.5% of the market's volume with 78 bars a day
+            shape[:, s, 2] = np.log1p(dollars / (usual * 0.035 / 78))
+
+    summary, has_news, ids, numbers, embeddings = news
+    ids = ids[idx]
+
+    def tensor(a, dtype=torch.float32):
+        return torch.as_tensor(np.asarray(a), dtype=dtype, device=device)
+
+    return dict(
+        tab=tensor(ranks * 3.4),
+        bars=tensor(np.clip(np.nan_to_num(shape[idx]), -8, 8)),
+        hist=tensor(np.clip(np.nan_to_num(history[idx]), -6, 6)),
+        news=tensor(summary[idx]),
+        has_news=tensor(has_news[idx], torch.bool),
+        hl_ok=tensor(ids >= 0, torch.bool),
+        hl_emb=tensor(embeddings[np.maximum(ids, 0)]),
+        hl_num=tensor(numbers[idx]),
+    )
 
 # multi head attention that also returns its weights averaged over the heads
 class Attention(nn.Module):
@@ -36,7 +86,7 @@ class Attention(nn.Module):
 
 # the layer names match the saved weights
 class Reasoner(nn.Module):
-    def __init__(self, cfg, n_news, n_filings):
+    def __init__(self, cfg, n_news):
         super().__init__()
         d, drop = cfg["d"], cfg["drop"]
         self.steps = cfg["T"]
@@ -46,8 +96,8 @@ class Reasoner(nn.Module):
                 nn.Linear(n_in, 2 * d), nn.GELU(), nn.Dropout(drop), nn.Linear(2 * d, d)
             )
 
-        encoders = dict(tab=mlp(47), bars=mlp((SLOT + 1) * 3), sec=mlp(n_filings))
-        self.enc = nn.ModuleDict(dict(encoders, news=mlp(n_news), hl=mlp(HEADLINE_NUMBERS)))
+        encoders = dict(tab=mlp(47), bars=mlp((SLOT + 1) * 3), news=mlp(n_news))
+        self.enc = nn.ModuleDict(dict(encoders, hl=mlp(HEADLINE_NUMBERS)))
         self.hist = nn.GRU(3, d, batch_first=True)
         self.hl_e = nn.Sequential(nn.Dropout(0.3), nn.Linear(384, d))
         self.no_news = nn.Parameter(torch.zeros(d))
@@ -64,11 +114,12 @@ class Reasoner(nn.Module):
     # one token per kind of evidence and one per headline
     def evidence(self, x):
         has_news = x["has_news"].unsqueeze(-1).float()
+        features = self.enc["tab"](x["tab"])
         kinds = [
-            self.enc["tab"](x["tab"]),
+            features,
             self.enc["bars"](x["bars"].flatten(-2)),
             self.hist(x["hist"])[1][-1],
-            self.enc["sec"](x["sec"]),
+            torch.zeros_like(features),
             has_news * self.enc["news"](x["news"]) + (1 - has_news) * self.no_news,
         ]
 
@@ -78,7 +129,15 @@ class Reasoner(nn.Module):
 
         hidden = torch.zeros(tokens.shape[:2], dtype=torch.bool, device=tokens.device)
         hidden[:, len(EVIDENCE) :] = ~x["hl_ok"]
-        hidden[:, SWITCHED_OFF] = True
+        hidden[:, EMPTY_PLACE] = True
+
+        # the network must cope without any one kind of evidence
+        if self.training:
+            lost = torch.rand(len(tokens), len(EVIDENCE), device=tokens.device) < EVIDENCE_DROP
+            lost[:, 0] = False
+            hidden[:, : len(EVIDENCE)] |= lost
+            unread = torch.rand_like(headlines[..., 0]) < HEADLINE_DROP
+            hidden[:, len(EVIDENCE) :] |= lost[:, 4:5] | unread
         return self.ne(tokens), hidden
 
     def forward(self, x):
@@ -110,77 +169,40 @@ class Reasoner(nn.Module):
 
 
 class Advisor:
-    def __init__(self):
-        saved = torch.load(MODEL_PATH, map_location="cpu", weights_only=False)
+    def __init__(self, path=MODEL_PATH):
+        saved = torch.load(path, map_location="cpu", weights_only=False)
         self.device = "cuda" if torch.cuda.is_available() else "cpu"
         self.n_headlines = saved["cfg"]["H"]
         self.nets = []
 
         for weights in saved["states"]:
-            net = Reasoner(saved["cfg"], saved["n_txt"], saved["n_sec"])
-            net.load_state_dict(weights)
+            net = Reasoner(saved["cfg"], saved["n_txt"])
+
+            # a model from the earlier version carries a filings encoder so leave it behind
+            net.load_state_dict({k: v for k, v in weights.items() if "enc.sec" not in k})
             self.nets.append(net.to(self.device).eval())
 
-        self.n_filings = saved["n_sec"]
         self.params = sum(p.numel() for net in self.nets for p in net.parameters())
         self.news = None
 
     # before the open load 20 days of history per stock and the week's headlines
     def prepare(self, today, live):
         self.syms = today.syms
-        day_open, day_close, dollars = (a.astype(np.float64) for a in today.summary[:3])
+        moves, usual = daily_moves(*today.summary[:3])
+        self.moves, self.usual = moves[-HISTORY_DAYS:], usual[-1]
         self.vol = today.ctx["dvol"][-1].astype(np.float64)
-        history = np.zeros((len(self.syms), HISTORY_DAYS, 3), np.float32)
-
-        with np.errstate(all="ignore"):
-            for k in range(1, HISTORY_DAYS + 1):
-                column = HISTORY_DAYS - k
-                normal = np.nanmedian(dollars[-k - 60 : -k], 0)
-                history[:, column, 0] = np.log(day_open[-k] / day_close[-k - 1]) / self.vol
-                history[:, column, 1] = np.log(day_close[-k] / day_open[-k]) / self.vol
-                history[:, column, 2] = np.log(dollars[-k] / normal)
-            self.normal_dollars = np.nanmedian(dollars[-60:], 0)
-
-        self.history = np.clip(np.nan_to_num(history), -6, 6)
         self.news = News(self.syms, [*today.past_dates[-6:], today.date], self.device, live)
 
     def inputs(self, x, usable, bars):
         idx = np.nonzero(usable)[0]
         ranks = x[idx].argsort(0).argsort(0).astype(np.float32) / max(len(idx) - 1, 1) - 0.5
-        shape = np.zeros((len(self.syms), SLOT + 1, 3), np.float32)
-
-        with np.errstate(all="ignore"):
-            for s in range(SLOT + 1):
-                dollars = bars["v"][s] * bars["c"][s]
-                shape[:, s, 0] = np.log(bars["c"][s] / bars["o"][0]) / self.vol
-                shape[:, s, 1] = np.log(bars["h"][s] / bars["l"][s]) / self.vol
-
-                # iex prints about 3.5% of the market's volume with 78 bars a day
-                shape[:, s, 2] = np.log1p(dollars / (self.normal_dollars * 0.035 / 78))
-
-        shape = np.clip(np.nan_to_num(shape), -8, 8)
         summary, has_news = self.news.summary()
-        self.headline_ids, numbers = self.news.tokens(self.n_headlines)
-        ids = self.headline_ids[idx]
-        texts = [self.news.items[k][3] if k >= 0 else None for k in ids.reshape(-1)]
-        blank = np.zeros(384, np.float16)
-        embeddings = np.stack([self.news.read[text][0] if text else blank for text in texts])
-
-        def tensor(a, dtype=torch.float32):
-            return torch.as_tensor(np.asarray(a), dtype=dtype, device=self.device)
-
-        tensors = dict(
-            tab=tensor(ranks * 3.4),
-            bars=tensor(shape[idx]),
-            hist=tensor(self.history[idx]),
-            news=tensor(summary[idx]),
-            sec=tensor(np.zeros((len(idx), self.n_filings))),
-            has_news=tensor(has_news[idx], torch.bool),
-            hl_ok=tensor(ids >= 0, torch.bool),
-            hl_emb=tensor(embeddings.reshape(len(idx), self.n_headlines, 384)),
-            hl_num=tensor(numbers[idx]),
+        ids, numbers = self.news.tokens(self.n_headlines)
+        self.headline_ids = ids[-1]
+        news = (summary[-1], has_news[-1], ids[-1], numbers[-1], self.news.embeddings)
+        return idx, day_tensors(
+            idx, ranks, bars, self.moves, self.vol, self.usual, news, self.device
         )
-        return idx, tensors
 
     # run the networks and average the scores and trace over them
     @torch.no_grad()
@@ -225,8 +247,8 @@ class Advisor:
         item = self.headline_ids[thought["idx"][row], headline]
 
         if item >= 0 and read[len(EVIDENCE) + headline] > 0.03:
-            text = self.news.items[item][3]
-            lines.append(f'    "{text[:74]}" tone {self.news.read[text][1]:+.1f}')
+            text = self.news.texts[item]
+            lines.append(f'    "{text[:74]}" tone {self.news.tones[item]:+.1f}')
         return lines
 
     # peer attention, the thought space and the top stock's activations for the TUI

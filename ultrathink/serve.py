@@ -202,7 +202,7 @@ class Server:
             news = self.advisor.news
             rows, fresh = news.briefing()
             device = self.advisor.device
-            self.think(f"news reader ready: {len(news.items):,} headlines read on {device}")
+            self.think(f"news reader ready: {len(news.time):,} headlines read on {device}")
             self.think(f"{fresh:,} headlines since yesterday's close; strongest tone:")
             for sym, count, tone, text in rows:
                 self.think(f'    {sym} {tone:+.1f} ({count}): "{text[:66]}"')
