@@ -1,12 +1,19 @@
+.env
+.env.*
+
+/data/
+*.pkl
+*.pt
+*.npy
+*.npz
+*.lock
+
 # rust
-target/
+/firmamentum/target/
 
 # python
-.venv/
+.venv
 __pycache__/
-
-data/
-runs/
-
-.env
-*.lock
+*.py[cod]
+*.egg-info/
+.ruff_cache/
