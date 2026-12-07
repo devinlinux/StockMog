@@ -31,6 +31,6 @@ if ! grep -q ALPACA_KEY_ID .env 2>/dev/null; then
 fi
 
 if [ ! -d data/panel ] || [ ! -d data/models ]; then
-    echo "missing data/: copy it from another machine or run util/download/download.py"
+    echo "missing data/: copy it from another machine, or download and rebuild it with ./build.sh"
 fi
 echo "setup finished"
