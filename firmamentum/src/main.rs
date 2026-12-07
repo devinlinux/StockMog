@@ -28,11 +28,15 @@ fn main() -> anyhow::Result<()> {
 
     if std::io::stdout().is_terminal() {
         tui::run(state, commands)?;
+        engine.join().expect("engine thread panicked")?;
     } else {
         engine.join().expect("engine thread panicked")?;
         let state = state.read();
         for order in &state.orders {
-            println!("{:?} {} {:.4} @ {:.4} {}", order.side, order.sym, order.qty, order.fill_px, order.status);
+            println!(
+                "{:?} {} {:.4} @ {:.4} {}",
+                order.side, order.sym, order.qty, order.fill_px, order.status
+            );
         }
         println!("final equity {:.2}", state.account.equity);
     }
