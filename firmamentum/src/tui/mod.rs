@@ -1,6 +1,8 @@
 //  modules
 mod theme;
 mod widgets;
+mod flight;
+mod model;
 
 //  imports
 use std::time::{Duration, Instant};
@@ -12,9 +14,9 @@ use ratatui::text::{Line, Span};
 use ratatui::widgets::Widget;
 
 use tokio::sync::mpsc::UnboundedSender;
-use widgets::text;
 
 use theme::{bold, fg};
+use widgets::text;
 use crate::state::{
     Command,
     Mode,
@@ -66,8 +68,14 @@ impl App {
         buf.set_style(buf.area, fg(theme::TEXT));
         let page = buf.area.inner(Margin::new(3, 1));
         let rows = [Constraint::Length(5), Constraint::Fill(1), Constraint::Length(1)];
-        let [header, _body, footer] = Layout::vertical(rows).areas(page);
+        let [header, body, footer] = Layout::vertical(rows).areas(page);
         self.header(buf, header, st);
+
+        match self.tab {
+            0 => flight::draw(buf, body, st, self),
+            _ => {}
+        }
+
         text(buf, footer, 0, 0, "1-5 TAB    Q QUIT", fg(theme::DIM));
     }
 

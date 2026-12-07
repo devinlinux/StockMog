@@ -4,6 +4,15 @@ use chrono_tz::{ America::New_York, Tz };
 use ratatui::buffer::Buffer;
 use ratatui::layout::{ Constraint, Layout, Rect };
 use ratatui::style::{ Color, Style };
+use ratatui::symbols::Marker;
+use ratatui::text::Span;
+use ratatui::widgets::{
+    Axis,
+    Chart,
+    Dataset,
+    GraphType,
+    Widget,
+};
 
 use crate::state::Ns;
 use super::theme::{ self, fg };
@@ -17,7 +26,11 @@ pub fn text(buf: &mut Buffer, area: Rect, dx: u16, dy: u16, s: &str, style: Styl
 pub fn section(buf: &mut Buffer, area: Rect, title: &str) -> Rect {
     text(buf, area, 0, 0, &"─".repeat(area.width as usize), fg(theme::FAINT));
     text(buf, area, 0, 0, &format!("{title} "), fg(theme::DIM));
-    Rect { y: area.y + 2, height: area.height.saturating_sub(2), ..area }
+    below(area, 2)
+}
+
+pub fn below(area: Rect, rows: u16) -> Rect {
+    Rect { y: area.y + rows.min(area.height), height: area.height.saturating_sub(rows), ..area }
 }
 
 //  telemetry readout
@@ -47,6 +60,32 @@ pub fn sparkline(values: &[f32], width: usize) -> String {
     let width = width.min(values.len());
     let level = |v: f32| ((v - low) / (high - low).max(1e-9) * 7.0).round() as usize;
     (0..width).map(|i| LEVELS[level(values[i * values.len() / width]).min(7)]).collect()
+}
+
+pub fn chart(buf: &mut Buffer, area: Rect, series: &[(&[(f64, f64)], Color)], ends: [String; 2]) {
+    let (mut x0, mut x1, mut y0, mut y1) = (f64::MAX, f64::MIN, f64::MAX, f64::MIN);
+    for (x, y) in series.iter().flat_map(|(points, _)| points.iter()) {
+        (x0, x1, y0, y1) = (x0.min(*x), x1.max(*x), y0.min(*y), y1.max(*y));
+    }
+    if x0 > x1 {
+        return text(buf, area, 0, 0, "NO DATA YET", fg(theme::FAINT));
+    }
+
+    let pad = ((y1 - y0) * 0.1).max(y1.abs() * 1e-4).max(1e-9);
+    let dim = |label: String| Span::styled(label, fg(theme::DIM));
+    let line = |points, color| {
+        Dataset::default().marker(Marker::Braille).graph_type(GraphType::Line).style(fg(color)).data(points)
+    };
+    let lines = series.iter().map(|(points, color)| line(points, *color)).collect();
+    let x_axis = Axis::default().style(fg(theme::FAINT)).bounds([x0, x1.max(x0 + 1.0)]).labels(ends.map(dim));
+    let y_labels = [dim(money(y0 - pad)), dim(money(y1 + pad))];
+    let y_axis = Axis::default().style(fg(theme::FAINT)).bounds([y0 - pad, y1 + pad]).labels(y_labels);
+    Chart::new(lines).x_axis(x_axis).y_axis(y_axis).render(area, buf);
+}
+
+//  evenly spaced chart points from a list of vals
+pub fn points(values: &[f32]) -> Vec<(f64, f64)> {
+    values.iter().enumerate().map(|(i, v)| (i as f64, *v as f64)).collect()
 }
 
 //  percentage change from base to now
@@ -80,6 +119,13 @@ pub fn new_york(t: Ns) -> DateTime<Tz> {
 pub fn minute_of_day(t: Ns) -> u32 {
     let time = new_york(t);
     time.hour() * 60 + time.minute()
+}
+
+pub fn stamp(t: Ns) -> String {
+    match t {
+        t if t > 0 => new_york(t).format("%d %b %H:%M").to_string(),
+        _ => String::new(),
+    }
 }
 
 pub fn clock(t: Ns) -> String {
