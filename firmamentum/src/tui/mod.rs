@@ -135,7 +135,9 @@ impl App {
             text(buf, area, 56, 0, &format!("T-{}", widgets::hms(seconds)), bold(theme::TEXT));
             text(buf, area, 68, 0, name, fg(theme::DIM));
         }
-        let model = (st.mode != Mode::Standalone).then_some(st.model.connected);
+        //  a model that is connected but failed to prepare the day is not GO
+        let model_go = st.model.connected && st.model.status != "error";
+        let model = (st.mode != Mode::Standalone).then_some(model_go);
         let mut lights = self.light("FEED", Some(st.feed.connected));
         lights.extend(self.light("MODEL", model));
         Line::from(lights).right_aligned().render(Rect { height: 1, ..area }, buf);
