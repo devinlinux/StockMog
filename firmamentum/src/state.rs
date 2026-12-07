@@ -100,14 +100,10 @@ pub struct Ranked {
 #[derive(Clone, Debug, Default)]
 pub struct Model {
     pub connected: bool,
-    pub name: String,
     pub device: String,
     pub status: String,
     pub params: u64,
     pub infer_ms: f32,
-    pub gpu_util: f32,
-    pub gpu_mem_mb: f32,
-    pub gpu_temp_c: f32,
     pub thoughts: VecDeque<(Ns, String)>,
     pub ranking: Vec<Ranked>,
 
@@ -124,9 +120,6 @@ pub struct Model {
 #[derive(Clone, Debug, Default)]
 pub struct Feed {
     pub connected: bool,
-    pub messages: u64,
-    pub messages_per_sec: f32,
-    pub lag_ms: f32,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -145,8 +138,6 @@ pub struct State {
     pub orders: Vec<Order>,
     pub model: Model,
 
-    //  (time, symbols, text) for headlines
-    pub news: VecDeque<(Ns, String, String)>,
     pub log: VecDeque<(Ns, String)>,
 
     pub replay_speed: f64,
@@ -158,8 +149,13 @@ pub struct State {
 
 #[derive(Clone, Debug)]
 pub enum Command {
-    Buy { sym: String, dollars: f64 },
-    Sell { sym: String },
+    Buy {
+        sym: String,
+        dollars: f64,
+    },
+    Sell {
+        sym: String,
+    },
     SetSpeed(f64),
     TogglePause,
     Quit,

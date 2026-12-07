@@ -88,7 +88,6 @@ struct Engine {
 
     second: Ns,
     day: i32,
-    counted: u64,
     manual_orders: u32,
 
     quote_requests: Option<UnboundedSender<String>>,
@@ -136,7 +135,6 @@ impl Engine {
             pace: None,
             second: 0,
             day: 0,
-            counted: 0,
             manual_orders: 0,
             quote_requests: None,
             quit: false,
@@ -240,14 +238,12 @@ impl Engine {
         self.advance(t);
         let Ok(m) = serde_json::from_str::<MarketMessage>(body) else { return };
         let mut state = self.state.write();
-        state.feed.messages += 1;
         let in_session = state.session == Session::Open;
         let q = state.quotes.entry(m.S.clone()).or_default();
 
         match kind {
             "q" => {
                 (q.bid, q.ask) = (m.bp, m.ap);
-                state.feed.lag_ms = (t - m.t.timestamp_nanos_opt().unwrap_or(t)) as f32 / 1e6;
                 drop(state);
                 if self.watched.contains(&m.S) {
                     self.send(json!({"type": "quote", "t": t, "sym": m.S, "bid": m.bp, "bsz": 0.0, "ask": m.ap, "asz": 0.0}));
@@ -309,8 +305,6 @@ impl Engine {
         (state.session, state.next_open, state.next_close) =
             (clock::session(t), clock::next_open(t), clock::next_close(t));
         state.account = self.exchange.account(&state.quotes, t);
-        state.feed.messages_per_sec = (state.feed.messages - self.counted) as f32;
-        self.counted = state.feed.messages;
         if state.equity_curve.last().is_none_or(|(last, _)| t - last >= 60 * SECOND) {
             let equity = state.account.equity;
             state.equity_curve.push((t, equity));

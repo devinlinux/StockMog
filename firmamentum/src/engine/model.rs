@@ -94,11 +94,9 @@ pub fn order(message: &Value, t: Ns) -> (Order, Option<f64>) {
 }
 
 pub fn heartbeat(model: &mut Model, message: &Value) {
-    (model.name, model.device, model.status) =
-        (text(&message["name"]), text(&message["device"]), text(&message["status"]));
+    (model.device, model.status) = (text(&message["device"]), text(&message["status"]));
     model.params = message["params"].as_u64().unwrap_or(0);
-    (model.infer_ms, model.gpu_util) = (number(&message["infer_ms"]), number(&message["gpu_util"]));
-    (model.gpu_mem_mb, model.gpu_temp_c) = (number(&message["gpu_mem_mb"]), number(&message["gpu_temp_c"]));
+    model.infer_ms = number(&message["infer_ms"]);
 }
 
 fn number(value: &Value) -> f32 {
