@@ -5,14 +5,23 @@ mod flight;
 mod model;
 mod market;
 mod account;
+mod systems;
 
 //  imports
-use std::time::{Duration, Instant};
+use std::time::{ Duration, Instant };
+use std::collections::VecDeque;
 
 use ratatui::buffer::Buffer;
-use ratatui::crossterm::event::{self, Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
-use ratatui::layout::{Constraint, Layout, Margin, Rect};
-use ratatui::text::{Line, Span};
+use ratatui::crossterm::event::{
+    self,
+    Event,
+    KeyCode,
+    KeyEvent,
+    KeyEventKind,
+    KeyModifiers,
+};
+use ratatui::layout::{ Constraint, Layout, Margin, Rect };
+use ratatui::text::{ Line, Span };
 use ratatui::widgets::Widget;
 
 use tokio::sync::mpsc::UnboundedSender;
@@ -35,6 +44,9 @@ pub struct App {
     selected: String,
     listed: Vec<String>,
     started: Instant,
+    frames: u64,
+    frame_ms: f32,
+    rates: VecDeque<f32>,
 }
 
 //  run the TUI until the user quits
@@ -54,7 +66,10 @@ impl App {
             tab: 0,
             selected: String::new(),
             listed: Vec::new(),
-            started: Instant::now()
+            started: Instant::now(),
+            frames: 0,
+            frame_ms: 0.0,
+            rates: VecDeque::new(),
         }
     }
 
@@ -62,6 +77,7 @@ impl App {
         loop {
             let frame_start = Instant::now();
             terminal.draw(|frame| self.draw(frame.buffer_mut(), &state.read()))?;
+            self.frame_ms += 0.05 * (frame_start.elapsed().as_secs_f32() * 1000.0 - self.frame_ms);
 
             while event::poll(FRAME.saturating_sub(frame_start.elapsed()))? {
                 if let Event::Key(key) = event::read()? {
@@ -75,6 +91,13 @@ impl App {
 
     fn draw(&mut self, buf: &mut Buffer, st: &State) {
         buf.set_style(buf.area, fg(theme::TEXT));
+
+        self.frames += 1;
+        if self.frames % 15 == 0 {
+            self.rates.push_back(st.feed.messages_per_sec);
+            self.rates.drain(..self.rates.len().saturating_sub(60));
+        }
+
         let page = buf.area.inner(Margin::new(3, 1));
         let rows = [Constraint::Length(5), Constraint::Fill(1), Constraint::Length(1)];
         let [header, body, footer] = Layout::vertical(rows).areas(page);
@@ -85,6 +108,7 @@ impl App {
             1 => market::draw(buf, body, st, self),
             2 => model::draw(buf, body, st, self),
             3 => account::draw(buf, body, st),
+            4 => systems::draw(buf, body, st, self),
             _ => {}
         }
 
