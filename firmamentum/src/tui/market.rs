@@ -22,7 +22,7 @@ type Row<'a> = (&'a String, &'a Quote, f64);
 pub fn draw(buf: &mut Buffer, area: Rect, st: &State, app: &mut App) {
     let mut rows: Vec<Row> = Vec::new();
     for (sym, quote) in &st.quotes {
-        rows.push((sym, quote, widgets::change(quote.last, quote.prev_close)));
+        rows.push((sym, quote, widgets::change(quote.last, base(quote))));
     }
     rows.sort_by(|a, b| b.2.total_cmp(&a.2));
     app.listed = rows.iter().map(|row| row.0.clone()).collect();
@@ -35,6 +35,15 @@ pub fn draw(buf: &mut Buffer, area: Rect, st: &State, app: &mut App) {
     movers(buf, list, &rows, st, &app.selected);
     if let Some(quote) = st.quotes.get(&app.selected) {
         selected(buf, detail, &app.selected, quote);
+    }
+}
+
+//  the price a symbol's change is measured from
+fn base(quote: &Quote) -> f64 {
+    if quote.prev_close > 0.0 {
+        quote.prev_close
+    } else {
+        quote.open
     }
 }
 
@@ -70,7 +79,7 @@ fn movers(buf: &mut Buffer, area: Rect, rows: &[Row], st: &State, selected: &str
 //  readouts and today's price chart for the selected symbol
 fn selected(buf: &mut Buffer, area: Rect, sym: &str, quote: &Quote) {
     let area = section(buf, area, sym);
-    let change = widgets::change(quote.last, quote.prev_close);
+    let change = widgets::change(quote.last, base(quote));
     let spread = (quote.ask - quote.bid) / quote.bid.max(1e-9) * 1e4;
     let [c1, c2, c3, c4, c5, c6] = columns(area);
     readout(buf, c1, "LAST", &format!("{:.2}", quote.last), "USD", theme::TEXT);
@@ -79,5 +88,5 @@ fn selected(buf: &mut Buffer, area: Rect, sym: &str, quote: &Quote) {
     readout(buf, c4, "ASK", &format!("{:.2}", quote.ask), "", theme::TEXT);
     readout(buf, c5, "SPREAD", &format!("{spread:.1}"), "bp", theme::TEXT);
     readout(buf, c6, "VOLUME", &compact(quote.volume), "", theme::TEXT);
-    widgets::price_chart(buf, below(area, 4), &quote.closes, quote.prev_close);
+    widgets::price_chart(buf, below(area, 4), &quote.closes, base(quote));
 }

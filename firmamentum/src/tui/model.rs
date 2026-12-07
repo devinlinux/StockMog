@@ -118,6 +118,8 @@ pub fn activity(st: &State, app: &App) -> (String, Color) {
         ("WAITING FOR THE MODEL".into(), breathe(theme::CAUTION))
     } else if WORKING.contains(&st.model.status.as_str()) {
         (st.model.status.to_uppercase(), breathe(theme::ACCENT))
+    } else if st.model.status.is_empty() {
+        ("CONNECTED".into(), theme::GO)
     } else {
         (st.model.status.to_uppercase(), theme::GO)
     }

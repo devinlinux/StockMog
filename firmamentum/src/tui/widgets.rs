@@ -101,7 +101,9 @@ pub fn chart(buf: &mut Buffer, area: Rect, series: &[(&[(f64, f64)], Color)], en
 //  today's one minute prices as a chart
 pub fn price_chart(buf: &mut Buffer, area: Rect, closes: &[f32], reference: f64) {
     let price: Vec<(f64, f64)> = closes.iter().enumerate().map(|(i, c)| (i as f64, *c as f64)).collect();
-    let level = [(0.0, reference), (price.len().max(2) as f64 - 1.0, reference)];
+    let end = price.len().max(2) as f64 - 1.0;
+
+    let level = if reference > 0.0 { vec![(0.0, reference), (end, reference)] } else { Vec::new() };
     let ends = ["OPEN".to_string(), "NOW".to_string()];
     chart(buf, area, &[(&level, theme::DIM), (&price, theme::ACCENT)], ends);
 }
