@@ -433,6 +433,7 @@ impl Engine {
                 let mut state = self.state.write();
                 state.paused = !state.paused;
             }
+            Command::Review(_) => {}
             Command::Quit => self.quit = true,
         }
     }
