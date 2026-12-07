@@ -11,7 +11,6 @@ flate2 = "1"
 futures-util = { version = "0.3", default-features = false, features = ["sink", "std"] }
 parking_lot = "0.12"
 ratatui = "0.30"
-rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["raw_value"] }
 tokio = { version = "1", features = ["rt-multi-thread", "net", "time", "macros", "sync", "io-util", "process"] }

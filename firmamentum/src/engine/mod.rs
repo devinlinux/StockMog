@@ -1,6 +1,7 @@
 //  modules
 mod clock;
 mod exchange;
+mod feed;
 mod model;
 mod replay;
 
@@ -9,14 +10,14 @@ use std::collections::{BTreeMap, HashSet};
 use std::io::Write;
 use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
-use std::sync::mpsc::{self, Receiver};
+use std::sync::mpsc::{ self, Receiver, Sender };
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 use serde::Deserialize;
 use serde_json::{json, Value};
 use anyhow::{Context, Result};
-use tokio::sync::mpsc::UnboundedReceiver;
+use tokio::sync::mpsc::{ UnboundedReceiver, UnboundedSender };
 
 use crate::config::Config;
 use crate::state::{Command, Mode, Ns, Order, Quote, Session, Shared, Side};
@@ -58,7 +59,7 @@ pub fn spawn(
         let mut engine = Engine::new(config, state, events)?;
         let result = match recording {
             Some(dir) => engine.replay(&dir),
-            None => engine.live(),
+            None => engine.live(sender),
         };
         if let Some(mut child) = child {
             let _ = child.kill();
@@ -86,6 +87,8 @@ struct Engine {
     second: Ns,
     day: i32,
     manual_orders: u32,
+
+    quote_requests: Option<UnboundedSender<String>>,
     quit: bool,
 }
 
@@ -144,6 +147,7 @@ impl Engine {
             second: 0,
             day: 0,
             manual_orders: 0,
+            quote_requests: None,
             quit: false,
         })
     }
@@ -218,8 +222,23 @@ impl Engine {
         }
     }
 
-    fn live(&mut self) -> Result<()> {
-        anyhow::bail!("the live feed is not written yet")
+    //  follow the live market until quit
+    fn live(&mut self, events: Sender<Event>) -> Result<()> {
+        let requests =
+            feed::start(self.symbols.clone(), &self.config.record_dir, self.state.clone(), events)?;
+        self.quote_requests = Some(requests);
+        while !self.quit {
+            self.wait_for_event();
+            self.advance(feed::now());
+        }
+        Ok(())
+    }
+
+    fn watch(&mut self, sym: &str) {
+        self.watched.insert(sym.to_string());
+        if let Some(requests) = &self.quote_requests {
+            let _ = requests.send(sym.to_string());
+        }
     }
 
     fn on_market(&mut self, t: Ns, kind: &str, body: &str) {
@@ -322,7 +341,7 @@ impl Engine {
     }
 
     fn submit(&mut self, order: Order, dollars: Option<f64>) {
-        self.watched.insert(order.sym.clone());
+        self.watch(&order.sym.clone());
         let order = self.exchange.submit(order, dollars, order_time(&self.state));
         self.report(order);
     }
@@ -368,8 +387,9 @@ impl Engine {
                 }
             }
             "subscribe" => {
-                let symbols = message["syms"].as_array().cloned().unwrap_or_default();
-                self.watched.extend(symbols.iter().filter_map(|sym| sym.as_str().map(String::from)));
+                for sym in message["syms"].as_array().into_iter().flatten().filter_map(Value::as_str) {
+                    self.watch(sym);
+                }
             }
             "heartbeat" => model::heartbeat(&mut self.state.write().model, &message),
             "telemetry" => model::telemetry(&mut self.state.write().model, message, now),
