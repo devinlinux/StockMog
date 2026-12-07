@@ -118,45 +118,6 @@ pub struct Model {
     pub latent: Vec<(String, f32, f32)>,
 }
 
-//  the models' view of one stock for the review tab
-#[derive(Clone, Debug, Default)]
-pub struct Review {
-    pub sym: String,
-
-    //  false while waiting on the answer
-    pub ready: bool,
-
-    //  why there is no review, empty when there is one
-    pub error: String,
-
-    //  the trees' rank where 0 is not ranked yet, how many were ranked, and the expected return
-    pub tree_rank: u32,
-    pub ranked: u32,
-    pub expected_bp: f32,
-
-    //  the reasoner's rank after each step and its chance of a loss
-    pub reasoner_ranks: Vec<u32>,
-    pub loss_risk: f32,
-
-    //  what the reasoner read as shares that sum to 1
-    pub evidence: Vec<(String, f32)>,
-
-    //  news tone from -1 to 1 and headline counts over the past week and four weeks
-    pub tone_week: f32,
-    pub headlines_week: u32,
-    pub tone_month: f32,
-    pub headlines_month: u32,
-
-    //  average tone per day, oldest first
-    pub tone_by_day: Vec<f32>,
-
-    //  (time, tone, text) for the newest headlines first
-    pub headlines: Vec<(Ns, f32, String)>,
-
-    //  other numbers the models use, already formatted
-    pub facts: Vec<(String, String)>,
-}
-
 #[derive(Clone, Debug, Default)]
 pub struct Feed {
     pub connected: bool,
@@ -177,7 +138,6 @@ pub struct State {
 
     pub orders: Vec<Order>,
     pub model: Model,
-    pub review: Option<Review>,
 
     pub log: VecDeque<(Ns, String)>,
 
