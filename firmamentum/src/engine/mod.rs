@@ -315,14 +315,11 @@ impl Engine {
     }
 
     fn report(&mut self, order: Order) {
+        let Order { side, sym, qty, fill_px, status, note, .. } = &order;
+        self.log(format!("{side:?} {sym} {qty:.4} @ {fill_px:.2} {status} {note}"));
         let (t, account) = {
             let mut state = self.state.write();
             let t = state.now;
-            let line = format!(
-                "{:?} {} {:.4} @ {:.2} {} {}",
-                order.side, order.sym, order.qty, order.fill_px, order.status, order.note
-            );
-            state.log.push_back((t, line));
             match state.orders.iter_mut().find(|o| o.id == order.id) {
                 Some(known) => *known = order.clone(),
                 None => state.orders.push(order.clone()),
@@ -338,6 +335,16 @@ impl Engine {
         self.watch(&order.sym.clone());
         let order = self.exchange.submit(order, dollars, self.state.read().now);
         self.report(order);
+    }
+
+    //  add a line to the log which keeps the last 500
+    fn log(&self, text: String) {
+        let mut state = self.state.write();
+        let now = state.now;
+        state.log.push_back((now, text));
+        if state.log.len() > 500 {
+            state.log.pop_front();
+        }
     }
 
     fn send(&mut self, message: Value) {
@@ -357,10 +364,12 @@ impl Engine {
                 let account = self.state.read().account.clone();
                 self.send(model::hello(replaying, now, &self.symbols, self.config.latency_ms, &account));
                 self.state.write().model.connected = true;
+                self.log("model connected".into());
             }
             Event::ModelGone => {
                 self.model = None;
                 self.state.write().model.connected = false;
+                self.log("model disconnected".into());
             }
             Event::ModelLine(line) => self.on_model_message(&line, now),
             Event::Command(command) => self.on_command(command, now),
@@ -387,10 +396,7 @@ impl Engine {
             }
             "heartbeat" => model::heartbeat(&mut self.state.write().model, &message),
             "telemetry" => model::telemetry(&mut self.state.write().model, &message, now),
-            "log" => {
-                let text = message["msg"].as_str().unwrap_or_default().to_string();
-                self.state.write().log.push_back((now, text));
-            }
+            "log" => self.log(message["msg"].as_str().unwrap_or_default().to_string()),
             _ => {}
         }
     }
