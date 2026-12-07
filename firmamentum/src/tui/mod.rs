@@ -3,6 +3,7 @@ mod theme;
 mod widgets;
 mod flight;
 mod model;
+mod market;
 
 //  imports
 use std::time::{Duration, Instant};
@@ -30,6 +31,8 @@ const TABS: [&str; 5] = [ "FLIGHT", "MARKET", "MODEL", "ACCOUNT", "SYSTEMS" ];
 
 pub struct App {
     tab: usize,
+    selected: String,
+    listed: Vec<String>,
     started: Instant,
 }
 
@@ -45,8 +48,13 @@ pub fn run(state: Shared, commands: UnboundedSender<Command>) -> anyhow::Result<
 }
 
 impl App {
-    fn new() -> Self {
-        Self { tab: 0, started: Instant::now() }
+    fn new() -> App {
+        Self {
+            tab: 0,
+            selected: String::new(),
+            listed: Vec::new(),
+            started: Instant::now()
+        }
     }
 
     fn run(&mut self, terminal: &mut ratatui::DefaultTerminal, state: &Shared) -> anyhow::Result<()> {
@@ -73,10 +81,11 @@ impl App {
 
         match self.tab {
             0 => flight::draw(buf, body, st, self),
+            1 => market::draw(buf, body, st, self),
             _ => {}
         }
 
-        text(buf, footer, 0, 0, "1-5 TAB    Q QUIT", fg(theme::DIM));
+        text(buf, footer, 0, 0, "1-5 TAB    ↑↓ SELECT    Q QUIT", fg(theme::DIM));
     }
 
     //  render the header with the name, mode, clock, countdown, status lights, and tab bar
@@ -137,12 +146,25 @@ impl App {
         (self.started.elapsed().as_secs_f32() * 4.0).sin() * 0.5 + 0.5
     }
 
+    fn select(&mut self, step: isize) {
+        let at = self.listed.iter().position(|sym| *sym == self.selected).unwrap_or(0) as isize;
+        let to = (at + step).max(0) as usize;
+
+        if let Some(sym) = self.listed.get(to.min(self.listed.len().saturating_sub(1))) {
+            self.selected = sym.clone();
+        }
+    }
+
     fn on_key(&mut self, key: KeyEvent) -> bool {
         match key.code {
             KeyCode::Char('q') => return true,
             KeyCode::Char('c') if key.modifiers.contains(KeyModifiers::CONTROL) => return true,
             KeyCode::Char(digit @ '1'..='5') => self.tab = digit as usize - '1' as usize,
             KeyCode::Tab => self.tab = (self.tab + 1) % TABS.len(),
+            KeyCode::Up => self.select(-1),
+            KeyCode::Down => self.select(1),
+            KeyCode::PageUp => self.select(-15),
+            KeyCode::PageDown => self.select(15),
             _ => {}
         }
         false

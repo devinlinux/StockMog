@@ -83,9 +83,12 @@ pub fn chart(buf: &mut Buffer, area: Rect, series: &[(&[(f64, f64)], Color)], en
     Chart::new(lines).x_axis(x_axis).y_axis(y_axis).render(area, buf);
 }
 
-//  evenly spaced chart points from a list of vals
-pub fn points(values: &[f32]) -> Vec<(f64, f64)> {
-    values.iter().enumerate().map(|(i, v)| (i as f64, *v as f64)).collect()
+//  today's one minute prices as a chart
+pub fn price_chart(buf: &mut Buffer, area: Rect, closes: &[f32], reference: f64) {
+    let price: Vec<(f64, f64)> = closes.iter().enumerate().map(|(i, c)| (i as f64, *c as f64)).collect();
+    let level = [(0.0, reference), (price.len().max(2) as f64 - 1.0, reference)];
+    let ends = ["OPEN".to_string(), "NOW".to_string()];
+    chart(buf, area, &[(&level, theme::DIM), (&price, theme::ACCENT)], ends);
 }
 
 //  percentage change from base to now
@@ -109,6 +112,16 @@ pub fn money(x: f64) -> String {
         out.push(digit);
     }
     format!("{out}.{cents}")
+}
+
+//  a large number in short form
+pub fn compact(x: f64) -> String {
+    match x {
+        x if x >= 1e9 => format!("{:.1}B", x / 1e9),
+        x if x >= 1e6 => format!("{:.1}M", x / 1e6),
+        x if x >= 1e3 => format!("{:.0}K", x / 1e3),
+        x => format!("{x:.0}"),
+    }
 }
 
 pub fn new_york(t: Ns) -> DateTime<Tz> {

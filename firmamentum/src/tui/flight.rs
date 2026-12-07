@@ -90,10 +90,9 @@ fn position_chart(buf: &mut Buffer, area: Rect, st: &State) {
         );
     };
     let area = section(buf, area, &format!("POSITION  {}", position.sym));
-    let price = st.quotes.get(&position.sym).map(|q| widgets::points(&q.closes)).unwrap_or_default();
-    let paid = [(0.0, position.avg_px), (price.len().max(2) as f64 - 1.0, position.avg_px)];
-    let ends = ["OPEN".to_string(), "NOW".to_string()];
-    chart(buf, area, &[(&paid, theme::DIM), (&price, theme::ACCENT)], ends);
+
+    let closes = st.quotes.get(&position.sym).map(|quote| quote.closes.as_slice());
+    widgets::price_chart(buf, area, closes.unwrap_or_default(), position.avg_px);
 }
 
 //  the daily plan as a checklist
