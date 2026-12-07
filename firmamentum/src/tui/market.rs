@@ -39,7 +39,7 @@ pub fn draw(buf: &mut Buffer, area: Rect, st: &State, app: &mut App) {
 }
 
 //  the price a symbol's change is measured from
-fn base(quote: &Quote) -> f64 {
+pub fn base(quote: &Quote) -> f64 {
     if quote.prev_close > 0.0 {
         quote.prev_close
     } else {
