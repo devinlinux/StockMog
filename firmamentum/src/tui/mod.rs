@@ -4,6 +4,7 @@ mod widgets;
 mod flight;
 mod model;
 mod market;
+mod account;
 
 //  imports
 use std::time::{Duration, Instant};
@@ -83,6 +84,7 @@ impl App {
             0 => flight::draw(buf, body, st, self),
             1 => market::draw(buf, body, st, self),
             2 => model::draw(buf, body, st, self),
+            3 => account::draw(buf, body, st),
             _ => {}
         }
 
