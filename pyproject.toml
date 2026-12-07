@@ -1,0 +1,17 @@
+[project]
+name = "ultrathink"
+version = "1.0.0"
+description = "SI :) stock trading model using boosted trees with an advisory reasoning network"
+requires-python = ">=3.12,<3.13"
+dependencies = [
+    "numpy",
+    "httpx",
+    "orjson",
+    "lightgbm",
+    "scikit-learn",
+    "torch",
+    "matplotlib",
+]
+
+[tool.ruff]
+line-length = 100
