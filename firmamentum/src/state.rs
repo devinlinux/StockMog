@@ -1,6 +1,7 @@
 use std::collections::{ BTreeMap, VecDeque };
 use std::sync::Arc;
 use parking_lot::RwLock;
+use serde::{ Deserialize, Serialize };
 
 pub type Ns = i64;
 pub type Shared = Arc<RwLock<State>>;
@@ -28,7 +29,7 @@ pub enum Session {
     Post,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Side {
     Buy,
     Sell,
@@ -66,7 +67,7 @@ pub struct Account {
     pub positions: Vec<Position>,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Order {
     pub id: String,
     pub t: Ns,
