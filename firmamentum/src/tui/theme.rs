@@ -31,6 +31,6 @@ pub fn sign(value: f64) -> Color {
 //  a color between from and to
 pub fn blend(from: Color, to: Color, t: f32) -> Color {
     let (Color::Rgb(r0, g0, b0), Color::Rgb(r1, g1, b1)) = (from, to) else { return to };
-    let mix = |a: u8, b: u8| (a as f32 + (b as f32 - a as f32) * t.clamp(0.0, 1.0)) as u8;
+    let mix = |a: u8, b: u8| (a as f32 + (b as f32 - a as f32) * t.clamp(0.0, 1.0)).round() as u8;
     Color::Rgb(mix(r0, r1), mix(g0, g1), mix(b0, b1))
 }

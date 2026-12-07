@@ -42,12 +42,14 @@ const SPEEDS: [f64; 5] = [1.0, 10.0, 60.0, 600.0, 0.0];
 
 type Commands = UnboundedSender<Command>;
 
+const BREATH_SECONDS: f32 = 3.0;
+
 #[derive(Default)]
 pub struct App {
     tab: usize,
     selected: String,
     listed: Vec<String>,
-    frames: u64,
+    seconds: f32,      //  runtime
     mode: Mode,
     speed: f64,
     prompt: Option<String>,
@@ -70,11 +72,14 @@ impl App {
         state: &Shared,
         commands: &Commands,
     ) -> anyhow::Result<()> {
+        let started = Instant::now();
+        let mut next_frame = started;
         loop {
-            let frame_start = Instant::now();
+            self.seconds = started.elapsed().as_secs_f32();
             terminal.draw(|frame| self.draw(frame.buffer_mut(), &state.read()))?;
+            next_frame = (next_frame + FRAME).max(Instant::now());
 
-            while event::poll(FRAME.saturating_sub(frame_start.elapsed()))? {
+            while event::poll(next_frame.saturating_duration_since(Instant::now()))? {
                 if let Event::Key(key) = event::read()? {
                     if key.kind == KeyEventKind::Press && self.on_key(key, commands) {
                         return Ok(());
@@ -87,8 +92,6 @@ impl App {
     fn draw(&mut self, buf: &mut Buffer, st: &State) {
         buf.set_style(buf.area, fg(theme::TEXT));
         (self.mode, self.speed) = (st.mode, st.replay_speed);
-
-        self.frames += 1;
 
         let page = buf.area.inner(Margin::new(3, 1));
         let rows = [Constraint::Length(5), Constraint::Fill(1), Constraint::Length(1)];
@@ -188,7 +191,7 @@ impl App {
 
     //  basic pulsing animation
     pub fn pulse(&self) -> f32 {
-        (self.frames as f32 / 15.0).sin() * 0.5 + 0.5
+        0.5 - 0.5 * (self.seconds * std::f32::consts::TAU / BREATH_SECONDS).cos()
     }
 
     fn select(&mut self, step: isize) {
