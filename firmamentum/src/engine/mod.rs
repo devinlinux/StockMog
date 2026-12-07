@@ -1,6 +1,7 @@
 //  modules
 mod clock;
 mod exchange;
+mod replay;
 
 //  imports
 use std::path::PathBuf;
