@@ -1,4 +1,5 @@
 //  modules
+mod clock;
 
 //  imports
 use std::path::PathBuf;
