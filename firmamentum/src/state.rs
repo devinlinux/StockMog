@@ -197,7 +197,6 @@ pub enum Command {
     Sell {
         sym: String,
     },
-    Review(String),
     SetSpeed(f64),
     TogglePause,
     Quit,
