@@ -10,6 +10,9 @@ use crate::state::{ Review, State };
 //  shown in place of a rank before the models have ranked the day's stocks
 const NOT_YET: &str = "RANKED AT 09:50";
 
+//  shown in place of a price before the stock has traded today
+const NO_TRADES: &str = "NO TRADES YET";
+
 //  what the models know about one stock, asked for with /
 pub fn draw(buf: &mut Buffer, area: Rect, st: &State, app: &App) {
     let Some(review) = &st.review else {
@@ -54,13 +57,13 @@ fn readouts(buf: &mut Buffer, area: Rect, st: &State, review: &Review) {
     let field = format!("of {}", review.ranked);
     readout(buf, c1, "STOCK", &review.sym, "", theme::ACCENT);
 
-    match st.quotes.get(&review.sym) {
+    match st.quotes.get(&review.sym).filter(|quote| quote.last > 0.0) {
         Some(quote) => {
             let change = widgets::change(quote.last, market::base(quote));
             readout(buf, c2, "LAST", &format!("{:.2}", quote.last), "USD", theme::TEXT);
             text(buf, c2, 0, 2, &format!("{change:+.2} % TODAY"), fg(theme::sign(change)));
         }
-        None => readout(buf, c2, "LAST", "NO QUOTE YET", "", theme::DIM),
+        None => readout(buf, c2, "LAST", NO_TRADES, "", theme::DIM),
     }
 
     if review.tree_rank > 0 {
@@ -96,9 +99,9 @@ fn tone_readout(buf: &mut Buffer, area: Rect, label: &str, tone: f32, headlines:
 
 fn price_today(buf: &mut Buffer, area: Rect, st: &State, review: &Review) {
     let area = section(buf, area, "PRICE TODAY");
-    match st.quotes.get(&review.sym) {
+    match st.quotes.get(&review.sym).filter(|quote| !quote.closes.is_empty()) {
         Some(quote) => widgets::price_chart(buf, area, &quote.closes, market::base(quote)),
-        None => text(buf, area, 0, 0, "NO DATA YET", fg(theme::FAINT)),
+        None => text(buf, area, 0, 0, NO_TRADES, fg(theme::FAINT)),
     }
 }
 
@@ -113,9 +116,10 @@ fn tone_by_day(buf: &mut Buffer, area: Rect, review: &Review) {
     //  rows above and below the zero line with the last row kept for the labels
     let side = area.height.saturating_sub(2) / 2;
 
-    //  every day gets the same share of the width with at most four columns
+    //  every day gets the same share of the width with at most four columns and a bar one narrower
     let width = area.width.saturating_sub(4).min(4 * days.len() as u16);
     let column = |day: usize| 4 + (day * width as usize / days.len()) as u16;
+    let wide = (width as usize / days.len()).saturating_sub(1).max(1);
     text(buf, area, 0, 0, "+1", fg(theme::DIM));
     text(buf, area, 0, 2 * side, "-1", fg(theme::DIM));
     text(buf, area, 4, side, &"─".repeat(width as usize), fg(theme::FAINT));
@@ -123,7 +127,6 @@ fn tone_by_day(buf: &mut Buffer, area: Rect, review: &Review) {
     for (day, tone) in days.iter().enumerate() {
         //  bar height in half rows so a tone of 1 fills its side
         let halves = (tone.abs().min(1.0) * 2.0 * side as f32).round() as u16;
-        let wide = (column(day + 1) - column(day)).saturating_sub(1).max(1) as usize;
         for row in 0..side {
             let filled = halves.saturating_sub(2 * row).min(2) as usize;
             let (glyph, y, color) = if *tone >= 0.0 {
