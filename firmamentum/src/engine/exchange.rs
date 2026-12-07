@@ -242,7 +242,11 @@ impl Exchange {
             .holdings
             .iter()
             .map(|(sym, h)| {
-                let mark = quotes.get(sym).map_or(0.0, |q| q.last);
+                //  pull the last price inside the current quote so a stale bar cannot jump equity
+                let mark = quotes.get(sym).map_or(0.0, |q| match q.bid > 0.0 && q.ask > q.bid {
+                    true => q.last.clamp(q.bid, q.ask),
+                    false => q.last,
+                });
                 let mark = if mark > 0.0 { mark } else { h.avg_px };
                 Position {
                     sym: sym.clone(),
