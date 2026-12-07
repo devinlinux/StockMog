@@ -7,7 +7,8 @@ mod replay;
 
 //  imports
 use std::collections::HashSet;
-use std::io::Write;
+use std::fs::File;
+use std::io::{ Read, Seek, SeekFrom, Write };
 use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{ self, Receiver, Sender };
@@ -51,18 +52,19 @@ pub fn spawn(
                 let _ = from_console.send(Event::Command(command));
             }
         });
+        let mut engine = Engine::new(config, state, events)?;
         let mut child = None;
         if mode != Mode::Standalone {
-            model::listen(&config.socket, sender.clone())?;
-            child = model::start(&config.model_command)?;
+            model::listen(&engine.config.socket, sender.clone())?;
+            child = model::start(&engine.config.model_command)?;
         }
-        let mut engine = Engine::new(config, state, events)?;
         let result = match recording {
             Some(dir) => engine.replay(&dir),
             None => engine.live(sender),
         };
         if let Some(mut child) = child {
             let _ = child.kill();
+            let _ = child.wait();
         }
         result
     })
@@ -295,6 +297,13 @@ impl Engine {
             for q in state.quotes.values_mut() {
                 *q = Quote { prev_close: q.last, last: q.last, bid: q.bid, ask: q.ask, ..Quote::default() };
             }
+
+            for (sym, close) in self.symbols.iter().zip(previous_closes(day).unwrap_or_default()) {
+                let q = state.quotes.entry(sym.clone()).or_default();
+                if q.prev_close == 0.0 {
+                    q.prev_close = close as f64;
+                }
+            }
             self.exchange.day_start_equity = self.exchange.account(&state.quotes, t).equity;
         }
         (state.session, state.next_open, state.next_close) =
@@ -316,7 +325,10 @@ impl Engine {
 
     fn report(&mut self, order: Order) {
         let Order { side, sym, qty, fill_px, status, note, .. } = &order;
-        self.log(format!("{side:?} {sym} {qty:.4} @ {fill_px:.2} {status} {note}"));
+        self.log(match status.as_str() {
+            "filled" => format!("{side:?} {sym}: {qty:.4} shares filled at {fill_px:.2}"),
+            _ => format!("{side:?} {sym}: order {status} ({note})"),
+        });
         let (t, account) = {
             let mut state = self.state.write();
             let t = state.now;
@@ -430,4 +442,45 @@ impl Engine {
             Command::Quit => self.quit = true,
         }
     }
+}
+
+//  the last close of every symbol before day
+fn previous_closes(day: i32) -> Result<Vec<f32>> {
+
+    fn open(path: &str) -> Result<(File, Vec<usize>)> {
+        let (mut file, mut head) = (File::open(path)?, [0u8; 10]);
+        file.read_exact(&mut head)?;
+        let mut text = vec![0u8; u16::from_le_bytes([head[8], head[9]]) as usize];
+        file.read_exact(&mut text)?;
+        let text = String::from_utf8_lossy(&text);
+        let shape = text
+            .split("'shape': (")
+            .nth(1)
+            .and_then(|rest| rest.split(')').next())
+            .context("numpy header")?;
+        Ok((file, shape.split(',').filter_map(|n| n.trim().parse().ok()).collect()))
+    }
+
+    let (mut dates, mut bytes) = (open("data/panel/dates.npy")?.0, Vec::new());
+    dates.read_to_end(&mut bytes)?;
+
+    let days = bytes.chunks_exact(4).map(|b| i32::from_le_bytes(b.try_into().expect("four bytes")));
+    let row = days.take_while(|d| *d < day).count().checked_sub(1).context("no earlier day in the panel")?;
+
+    let (mut closes, shape) = open("data/panel/c.npy")?;
+    let (bars, symbols) = (shape[1], shape[2]);
+
+    closes.seek(SeekFrom::Current((row * bars * symbols * 4) as i64))?;
+    let mut bytes = vec![0u8; bars * symbols * 4];
+    closes.read_exact(&mut bytes)?;
+
+    let price = |bar: usize, sym: usize| {
+        let at = (bar * symbols + sym) * 4;
+        f32::from_le_bytes(bytes[at..at + 4].try_into().expect("four bytes"))
+    };
+
+    //  a symbol's close is the last bar of the day with a trade
+    Ok((0..symbols)
+        .map(|sym| (0..bars).rev().map(|bar| price(bar, sym)).find(|px| px.is_finite()).unwrap_or(0.0))
+        .collect())
 }
