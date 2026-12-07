@@ -20,6 +20,11 @@ const AUCTION_CUTOFF: Ns = 120 * 1000000000;
 //  a market order waits this long for a price before it is rejected
 const PRICE_WAIT: Ns = 10 * 1000000000;
 
+//  a new order that has not been submitted yet
+pub fn order(id: String, t: Ns, sym: String, side: Side, qty: f64, at_open: bool, note: &str) -> Order {
+    Order { id, t, sym, side, qty, at_open, status: String::new(), fill_px: 0.0, note: note.into() }
+}
+
 #[derive(Default)]
 struct Holding {
     qty: f64,

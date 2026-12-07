@@ -1,22 +1,20 @@
 //  imports
-use std::collections::BTreeMap;
-use std::io::{BufRead, BufReader};
+use std::io::{ BufRead, BufReader };
 use std::os::unix::net::UnixListener;
-use std::process::{Child, Command, Stdio};
+use std::process::{ Child, Command, Stdio };
 use std::sync::mpsc::Sender;
 
-use serde::Deserialize;
-use serde_json::{json, Value};
-use anyhow::{Context, Result};
+use anyhow::{ Context, Result };
+use serde_json::{ json, Value };
 
-use crate::engine::Event;
+use super::Event;
 use crate::state::{
     Account,
     Model,
     Ns,
     Order,
     Ranked,
-    Side
+    Side,
 };
 
 //  accept model connections on a given socket, each line is an event
@@ -88,91 +86,64 @@ pub fn order_update(order: &Order, t: Ns) -> Value {
 //  an order message from the model
 pub fn order(message: &Value, t: Ns) -> (Order, Option<f64>) {
     let text = |key: &str| message[key].as_str().unwrap_or_default().to_string();
-    let order = Order {
-        id: text("id"),
-        t,
-        sym: text("sym"),
-        side: if message["side"] == "sell" { Side::Sell } else { Side::Buy },
-        qty: message["qty"].as_f64().unwrap_or(0.0),
-        at_open: message["tif"] == "opg",
-        status: String::new(),
-        fill_px: 0.0,
-        note: text("note"),
-    };
+    let side = if message["side"] == "sell" { Side::Sell } else { Side::Buy };
+    let qty = message["qty"].as_f64().unwrap_or(0.0);
+    let order =
+        super::exchange::order(text("id"), t, text("sym"), side, qty, message["tif"] == "opg", &text("note"));
     (order, message["notional"].as_f64())
 }
 
 pub fn heartbeat(model: &mut Model, message: &Value) {
-    let text = |key: &str| message[key].as_str().unwrap_or_default().to_string();
-    let number = |key: &str| message[key].as_f64().unwrap_or(0.0) as f32;
-    (model.name, model.device, model.status) = (text("name"), text("device"), text("status"));
+    (model.name, model.device, model.status) =
+        (text(&message["name"]), text(&message["device"]), text(&message["status"]));
     model.params = message["params"].as_u64().unwrap_or(0);
-    (model.infer_ms, model.gpu_util) = (number("infer_ms"), number("gpu_util"));
-    (model.gpu_mem_mb, model.gpu_temp_c) = (number("gpu_mem_mb"), number("gpu_temp_c"));
+    (model.infer_ms, model.gpu_util) = (number(&message["infer_ms"]), number(&message["gpu_util"]));
+    (model.gpu_mem_mb, model.gpu_temp_c) = (number(&message["gpu_mem_mb"]), number(&message["gpu_temp_c"]));
 }
 
-#[derive(Deserialize, Default)]
-#[serde(default)]
-struct Telemetry {
-    thoughts: Vec<String>,
-    policy: BTreeMap<String, Policy>,
-    activations: Vec<Layer>,
-    attention: Option<Attention>,
-    latent: Vec<Point>,
+fn number(value: &Value) -> f32 {
+    value.as_f64().unwrap_or(0.0) as f32
 }
 
-#[derive(Deserialize, Default)]
-#[serde(default)]
-struct Policy {
-    conviction: f32,
-    action: String,
-    value: f32,
+fn list<'a>(value: &'a Value) -> impl Iterator<Item = &'a Value> {
+    value.as_array().into_iter().flatten()
 }
 
-#[derive(Deserialize)]
-struct Layer {
-    name: String,
-    values: Vec<f32>,
+fn text(value: &Value) -> String {
+    value.as_str().unwrap_or_default().to_string()
 }
 
-#[derive(Deserialize)]
-struct Attention {
-    rows: Vec<String>,
-    cols: Vec<String>,
-    w: Vec<Vec<f32>>,
-}
-
-#[derive(Deserialize)]
-struct Point {
-    sym: String,
-    x: f32,
-    y: f32,
-}
-
-pub fn telemetry(model: &mut Model, message: Value, t: Ns) {
-    let Ok(tel) = serde_json::from_value::<Telemetry>(message) else { return };
-    model.thoughts.extend(tel.thoughts.into_iter().map(|thought| (t, thought)));
+//  telemetry messages, the parts a message leaves out keep their last value
+pub fn telemetry(model: &mut Model, message: &Value, t: Ns) {
+    model.thoughts.extend(list(&message["thoughts"]).map(|thought| (t, text(thought))));
     while model.thoughts.len() > 200 {
         model.thoughts.pop_front();
     }
-    if !tel.policy.is_empty() {
-        let ranked = |(sym, p): (String, Policy)| Ranked {
-            sym,
-            expected_bp: p.value,
-            conviction: p.conviction,
-            action: p.action,
+
+    if let Some(policy) = message["policy"].as_object().filter(|policy| !policy.is_empty()) {
+        let ranked = |(sym, p): (&String, &Value)| Ranked {
+            sym: sym.clone(),
+            expected_bp: number(&p["value"]),
+            conviction: number(&p["conviction"]),
+            action: text(&p["action"]),
         };
-        model.ranking = tel.policy.into_iter().map(ranked).collect();
+        model.ranking = policy.iter().map(ranked).collect();
         model.ranking.sort_by(|a, b| b.expected_bp.total_cmp(&a.expected_bp));
     }
-    if !tel.activations.is_empty() {
-        model.layers = tel.activations.into_iter().map(|layer| (layer.name, layer.values)).collect();
+
+    let numbers = |value: &Value| list(value).map(number).collect::<Vec<f32>>();
+    if message["activations"].is_array() {
+        model.layers = list(&message["activations"])
+            .map(|layer| (text(&layer["name"]), numbers(&layer["values"])))
+            .collect();
     }
-    if let Some(attention) = tel.attention {
-        (model.attention, model.attention_rows, model.attention_cols) =
-            (attention.w, attention.rows, attention.cols);
+    if let Some(attention) = message.get("attention").filter(|attention| attention.is_object()) {
+        model.attention = list(&attention["w"]).map(numbers).collect();
+        model.attention_rows = list(&attention["rows"]).map(text).collect();
+        model.attention_cols = list(&attention["cols"]).map(text).collect();
     }
-    if !tel.latent.is_empty() {
-        model.latent = tel.latent.into_iter().map(|p| (p.sym, p.x, p.y)).collect();
+    if message["latent"].is_array() {
+        model.latent =
+            list(&message["latent"]).map(|p| (text(&p["sym"]), number(&p["x"]), number(&p["y"]))).collect();
     }
 }

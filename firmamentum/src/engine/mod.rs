@@ -6,7 +6,7 @@ mod model;
 mod replay;
 
 //  imports
-use std::collections::{BTreeMap, HashSet};
+use std::collections::HashSet;
 use std::io::Write;
 use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
@@ -93,34 +93,20 @@ struct Engine {
     quit: bool,
 }
 
-#[derive(Deserialize)]
-#[allow(non_snake_case)]
-struct QuoteMessage {
+//  a market message as alpaca sends it
+#[derive(Deserialize, Default)]
+#[serde(default)]
+struct MarketMessage {
     S: String,
     bp: f64,
     ap: f64,
-    t: chrono::DateTime<chrono::Utc>,
-}
-#[derive(Deserialize)]
-#[allow(non_snake_case)]
-struct BarMessage {
-    S: String,
     o: f64,
-    c: f64,
-    v: f64,
-}
-#[derive(Deserialize)]
-#[allow(non_snake_case)]
-struct AuctionMessage {
-    S: String,
-    p: f64,
-}
 
-fn quote<'a>(quotes: &'a mut BTreeMap<String, Quote>, sym: &str) -> &'a mut Quote {
-    if !quotes.contains_key(sym) {
-        quotes.insert(sym.to_string(), Quote::default());
-    }
-    quotes.get_mut(sym).expect("just inserted")
+    c: Value,
+    v: f64,
+    p: f64,
+
+    t: chrono::DateTime<chrono::Utc>,
 }
 
 impl Engine {
@@ -250,33 +236,31 @@ impl Engine {
 
     fn on_market(&mut self, t: Ns, kind: &str, body: &str) {
         self.advance(t);
-        let shared = self.state.clone();
-        let mut state = shared.write();
+        let Ok(m) = serde_json::from_str::<MarketMessage>(body) else { return };
+        let mut state = self.state.write();
         state.feed.messages += 1;
+        let in_session = state.session == Session::Open;
+        let q = state.quotes.entry(m.S.clone()).or_default();
+
         match kind {
             "q" => {
-                let Ok(m) = serde_json::from_str::<QuoteMessage>(body) else { return };
-                let q = quote(&mut state.quotes, &m.S);
                 (q.bid, q.ask) = (m.bp, m.ap);
                 state.feed.lag_ms = (t - m.t.timestamp_nanos_opt().unwrap_or(t)) as f32 / 1e6;
+                drop(state);
                 if self.watched.contains(&m.S) {
-                    drop(state);
                     self.send(json!({"type": "quote", "t": t, "sym": m.S, "bid": m.bp, "bsz": 0.0, "ask": m.ap, "asz": 0.0}));
                 }
             }
             "b" => {
-                let Ok(m) = serde_json::from_str::<BarMessage>(body) else { return };
-                let in_session = state.session == Session::Open;
-                let q = quote(&mut state.quotes, &m.S);
+                let close = m.c.as_f64().unwrap_or(q.last);
                 if q.open == 0.0 && in_session {
                     q.open = m.o;
                 }
-                (q.last, q.volume) = (m.c, q.volume + m.v);
-                q.closes.push(m.c as f32);
+                (q.last, q.volume) = (close, q.volume + m.v);
+                q.closes.push(close as f32);
             }
             "a" => {
-                let Ok(m) = serde_json::from_str::<AuctionMessage>(body) else { return };
-                quote(&mut state.quotes, &m.S).open = m.p;
+                q.open = m.p;
                 drop(state);
                 for order in self.exchange.auction(&m.S, m.p, t) {
                     self.report(order);
@@ -352,7 +336,7 @@ impl Engine {
 
     fn submit(&mut self, order: Order, dollars: Option<f64>) {
         self.watch(&order.sym.clone());
-        let order = self.exchange.submit(order, dollars, order_time(&self.state));
+        let order = self.exchange.submit(order, dollars, self.state.read().now);
         self.report(order);
     }
 
@@ -364,7 +348,7 @@ impl Engine {
     }
 
     fn handle(&mut self, event: Event) {
-        let now = order_time(&self.state);
+        let now = self.state.read().now;
         match event {
             Event::Market(t, kind, body) => self.on_market(t, &kind, &body),
             Event::ModelConnected(stream) => {
@@ -402,7 +386,7 @@ impl Engine {
                 }
             }
             "heartbeat" => model::heartbeat(&mut self.state.write().model, &message),
-            "telemetry" => model::telemetry(&mut self.state.write().model, message, now),
+            "telemetry" => model::telemetry(&mut self.state.write().model, &message, now),
             "log" => {
                 let text = message["msg"].as_str().unwrap_or_default().to_string();
                 self.state.write().log.push_back((now, text));
@@ -413,21 +397,13 @@ impl Engine {
 
     fn on_command(&mut self, command: Command, now: Ns) {
         self.manual_orders += 1;
-        let manual = |sym: String, side, qty| Order {
-            id: format!("manual-{}", self.manual_orders),
-            t: now,
-            sym,
-            side,
-            qty,
-            at_open: false,
-            status: String::new(),
-            fill_px: 0.0,
-            note: "placed by hand".into(),
-        };
+        let id = format!("manual-{}", self.manual_orders);
         match command {
             Command::Buy { sym, dollars } => {
-                let order = manual(sym, Side::Buy, 0.0);
-                self.submit(order, Some(dollars));
+                self.submit(
+                    exchange::order(id, now, sym, Side::Buy, 0.0, false, "placed by hand"),
+                    Some(dollars),
+                );
             }
             Command::Sell { sym } => {
                 let held = self
@@ -438,8 +414,7 @@ impl Engine {
                     .iter()
                     .find(|p| p.sym == sym)
                     .map_or(0.0, |p| p.qty - p.locked_qty);
-                let order = manual(sym, Side::Sell, held);
-                self.submit(order, None);
+                self.submit(exchange::order(id, now, sym, Side::Sell, held, false, "placed by hand"), None);
             }
             Command::SetSpeed(speed) => (self.state.write().replay_speed, self.pace) = (speed, None),
             Command::TogglePause => {
@@ -449,8 +424,4 @@ impl Engine {
             Command::Quit => self.quit = true,
         }
     }
-}
-
-fn order_time(state: &Shared) -> Ns {
-    state.read().now
 }
