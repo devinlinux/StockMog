@@ -94,9 +94,7 @@ pub fn order(message: &Value, t: Ns) -> (Order, Option<f64>) {
 }
 
 pub fn heartbeat(model: &mut Model, message: &Value) {
-    (model.device, model.status) = (text(&message["device"]), text(&message["status"]));
-    model.params = message["params"].as_u64().unwrap_or(0);
-    model.infer_ms = number(&message["infer_ms"]);
+    (model.status, model.infer_ms) = (text(&message["status"]), number(&message["infer_ms"]));
 }
 
 fn number(value: &Value) -> f32 {
@@ -111,6 +109,15 @@ fn text(value: &Value) -> String {
     value.as_str().unwrap_or_default().to_string()
 }
 
+fn numbers(value: &Value) -> Vec<f32> {
+    list(value).map(number).collect()
+}
+
+//  what each input added to a score in basis points
+fn contributions(value: &Value) -> Vec<(String, f32)> {
+    list(value).map(|c| (text(&c["name"]), number(&c["value"]))).collect()
+}
+
 //  telemetry messages, the parts a message leaves out keep their last value
 pub fn telemetry(model: &mut Model, message: &Value, t: Ns) {
     model.thoughts.extend(list(&message["thoughts"]).map(|thought| (t, text(thought))));
@@ -118,7 +125,7 @@ pub fn telemetry(model: &mut Model, message: &Value, t: Ns) {
         model.thoughts.pop_front();
     }
 
-    if let Some(policy) = message["policy"].as_object().filter(|policy| !policy.is_empty()) {
+    if let Some(policy) = message["policy"].as_object() {
         let ranked = |(sym, p): (&String, &Value)| Ranked {
             sym: sym.clone(),
             expected_bp: number(&p["value"]),
@@ -127,21 +134,28 @@ pub fn telemetry(model: &mut Model, message: &Value, t: Ns) {
         };
         model.ranking = policy.iter().map(ranked).collect();
         model.ranking.sort_by(|a, b| b.expected_bp.total_cmp(&a.expected_bp));
+
+        //  an empty ranking means a new day is being prepared so yesterday's views go with it
+        if policy.is_empty() {
+            (model.scores, model.votes, model.contributions) = Default::default();
+            (model.growth, model.field) = Default::default();
+        }
     }
 
-    let numbers = |value: &Value| list(value).map(number).collect::<Vec<f32>>();
-    if message["activations"].is_array() {
-        model.layers = list(&message["activations"])
-            .map(|layer| (text(&layer["name"]), numbers(&layer["values"])))
-            .collect();
+    if message["scores"].is_array() {
+        model.scores = numbers(&message["scores"]);
     }
-    if let Some(attention) = message.get("attention").filter(|attention| attention.is_object()) {
-        model.attention = list(&attention["w"]).map(numbers).collect();
-        model.attention_rows = list(&attention["rows"]).map(text).collect();
-        model.attention_cols = list(&attention["cols"]).map(text).collect();
+    if message["votes"].is_array() {
+        model.votes = list(&message["votes"]).map(|v| (text(&v["sym"]), numbers(&v["values"]))).collect();
     }
-    if message["latent"].is_array() {
-        model.latent =
-            list(&message["latent"]).map(|p| (text(&p["sym"]), number(&p["x"]), number(&p["y"]))).collect();
+    if message["contributions"].is_array() {
+        model.contributions = contributions(&message["contributions"]);
+    }
+    if message["growth"].is_array() {
+        model.growth = list(&message["growth"]).map(numbers).collect();
+    }
+    if message["field"].is_array() {
+        model.field =
+            list(&message["field"]).map(|p| (text(&p["sym"]), number(&p["x"]), number(&p["y"]))).collect();
     }
 }
