@@ -1,3 +1,4 @@
+import functools
 import json
 import pickle
 
@@ -80,9 +81,28 @@ def contributions(models, row):
     largest = np.argsort(-np.abs(per_input))
     return [(LABELS[NAMES[k]], float(per_input[k])) for k in largest], float(parts[-1])
 
+@functools.cache
+def leaf_values(booster):
+    info = booster.dump_model()["tree_info"]
+    table = np.zeros((len(info), max(tree["num_leaves"] for tree in info)))
+
+    for i, tree in enumerate(info):
+        nodes = [tree["tree_structure"]]
+        while nodes:
+            node = nodes.pop()
+            if "leaf_value" in node:
+                table[i, node.get("leaf_index", 0)] = node["leaf_value"]
+            else:
+                nodes += [node["left_child"], node["right_child"]]
+    return table
+
 def growth(models, row, every=25):
-    counts = range(every, PARAMS["n_estimators"] + 1, every)
-    return [[float(m.predict(row[None], num_iteration=n)[0]) for n in counts] for m in models]
+    scores = []
+    for m in models:
+        leaves = m.booster_.predict(row[None], pred_leaf=True)[0]
+        running = np.cumsum(leaf_values(m.booster_)[np.arange(len(leaves)), leaves])
+        scores.append([float(score) for score in running[every - 1 :: every]])
+    return scores
 
 
 def main():

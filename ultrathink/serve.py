@@ -1,4 +1,6 @@
 import datetime as dt
+import glob
+import os
 import pickle
 import socket
 import sys
@@ -30,11 +32,14 @@ STATUS = {
 }
 
 class Server:
-    def __init__(self, path, models):
+    def __init__(self, path, fitted):
         self.sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
         self.sock.connect(path)
         self.reader = self.sock.makefile("rb", buffering=1 << 18)
-        self.models = models  # the boosted trees
+        self.outbox = []
+        self.fitted = fitted
+        self.trees_path = None
+        self.models = fitted[trees.MODEL_PATH][1]  # the boosted trees
         self.now = 0  # market time, nanoseconds
         self.lockstep = False
         self.account = None
@@ -64,7 +69,12 @@ class Server:
         self.infer_ms = 0.0
 
     def send(self, message):
-        self.sock.sendall(orjson.dumps(message, option=orjson.OPT_SERIALIZE_NUMPY) + b"\n")
+        self.outbox.append(orjson.dumps(message, option=orjson.OPT_SERIALIZE_NUMPY) + b"\n")
+
+    def flush(self):
+        if self.outbox:
+            self.sock.sendall(b"".join(self.outbox))
+            self.outbox = []
 
     def clock(self):
         return dt.datetime.fromtimestamp(self.now / 1e9, ET)
@@ -103,6 +113,7 @@ class Server:
             if kind == "hello":
                 self.on_hello(message)
                 last_second = self.now // 10**9
+                self.flush()
                 continue
 
             if kind == "quote":
@@ -120,6 +131,7 @@ class Server:
                 last_second = second
             if kind == "tick_end":
                 self.send(dict(type="ack", seq=message["seq"]))
+            self.flush()
 
     def on_hello(self, message):
         self.account = message["account"]
@@ -181,7 +193,10 @@ class Server:
     def prepare(self, date):
         try:
             today = live.Today(date)
-            today.calibrate_share()
+            if self.lockstep:
+                self.pick_trees(date)
+            if not (self.lockstep and today.recorded_share()):
+                today.calibrate_share()
             self.today = today
             n = int(today.universe.sum())
             self.think(f"ready: {n} stocks in today's universe, decision at 09:50 ET")
@@ -190,6 +205,31 @@ class Server:
             traceback.print_exc()
             self.state = "error"
             self.think(f"could not prepare the day: {type(error).__name__}")
+
+    def pick_trees(self, date):
+        earlier = [(through, path) for path, (through, _) in self.fitted.items() if through < date]
+        path = max(earlier)[1] if earlier else trees.MODEL_PATH
+        through, self.models = self.fitted[path]
+
+        if path != self.trees_path:
+            self.think(f"trading with the trees fitted through {through} ({os.path.basename(path)})")
+        if through >= date:
+            self.think(f"no trees were fitted before {date}: these have already seen this day")
+        self.trees_path = path
+
+    def fetch_bars(self, today, date):
+        last_minute = (trees.SLOT + 1) * 5 - 1
+        for _ in range(5):
+            minutes = live.fetch_minutes(today.fetch_syms, date)
+            with_bar = [(rows[:, 0] == last_minute).any() for rows in minutes.values()]
+            before = [(rows[:, 0] == last_minute - 1).any() for rows in minutes.values()]
+
+            if self.lockstep or sum(with_bar) >= 0.6 * sum(before):
+                break
+            time.sleep(2.0)
+
+        self.think(f"minute bars in: {len(minutes)} stocks, {sum(with_bar)} with the 09:49 bar")
+        return live.to_bars(minutes, today.syms)
 
     def draw(self, ranked):
         found, today = self.decided, self.today
@@ -222,18 +262,14 @@ class Server:
     def decide(self, date):
         try:
             today = self.today
-            last_minute = (trees.SLOT + 1) * 5 - 1
-            for _ in range(5):
-                minutes = live.fetch_minutes(today.fetch_syms, date)
-                with_bar = [(rows[:, 0] == last_minute).any() for rows in minutes.values()]
-                before = [(rows[:, 0] == last_minute - 1).any() for rows in minutes.values()]
+            bars = today.recorded_bars() if self.lockstep else None
+            if bars is None:
+                bars = self.fetch_bars(today, date)
+            else:
+                n = int(np.isfinite(bars["c"][trees.SLOT]).sum())
+                self.think(f"opening bars read from the saved file: {n} stocks with the 09:45 bar")
 
-                if self.lockstep or sum(with_bar) >= 0.6 * sum(before):
-                    break
-                time.sleep(2.0)
-
-            self.think(f"minute bars in: {len(minutes)} stocks, {sum(with_bar)} with the 09:49 bar")
-            x, usable, price, bars = today.row(minutes)
+            x, usable, price = today.row(bars)
             started = time.time()
             idx, matrix = trees.live_inputs(x, usable)
             votes = trees.votes(self.models, matrix)
@@ -360,13 +396,14 @@ class Server:
             taking = sym == self.pick and self.state == "subscribed"
             policy[sym] = dict(
                 target=position["mkt_value"] / equity if position else 0.0,
-                conviction=float(np.clip(score / top_score, 0, 1)),
+                conviction=min(max(score / top_score, 0.0), 1.0),
                 action="hold" if position else "take" if taking else "wait",
                 value=score * 100,  # expected return against the field in basis points
             )
         thoughts, self.thoughts = self.thoughts, []
         telemetry = dict(type="telemetry", t=self.now, policy=policy, thoughts=thoughts)
         telemetry.update(self.picture)
+        self.picture = {}
         self.send(telemetry)
 
         self.send(
@@ -383,10 +420,14 @@ class Server:
 
 def main():
     path = sys.argv[1] if len(sys.argv) > 1 else SOCKET
-    models = pickle.load(open(trees.MODEL_PATH, "rb"))["models"]
+    fitted = {}
+    for saved in glob.glob(f"{os.path.dirname(trees.MODEL_PATH)}/*.pkl"):
+        ensemble = pickle.load(open(saved, "rb"))
+        fitted[saved] = (ensemble["trained_through"], ensemble["models"])
+
     while True:  # wait for firmamentum and reconnect on restart
         try:
-            Server(path, models).run()
+            Server(path, fitted).run()
             print("firmamentum closed the connection", flush=True)
         except (ConnectionRefusedError, FileNotFoundError):
             pass

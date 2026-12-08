@@ -59,10 +59,10 @@ def _nanmean(a, axis):
     return np.where(present, a, 0).sum(axis) / np.maximum(present.sum(axis), 1)
 
 
-def _rolling(a, n, fn):
+def _rolling(a, n, fn, first=0):
     out = np.full(a.shape, np.nan, np.float32)
     with np.errstate(all="ignore"):
-        for d in range(n + 1, a.shape[0]):
+        for d in range(max(n + 1, first), a.shape[0]):
             window = a[d - n : d]
             enough = (~np.isnan(window)).sum(0) >= 0.8 * n
             out[d] = np.where(enough, fn(window, 0), np.nan)
@@ -92,8 +92,9 @@ def daily_summary(o, c, v):
     )
 
 
-def daily_context(day_open, day_close, dollars, n_bars):
+def daily_context(day_open, day_close, dollars, n_bars, first=21):
     n_days, n_syms = day_close.shape
+    first = max(first, 21)
     prev_close = _shift_down(day_close)
     day_ret = np.log(day_close / prev_close)
 
@@ -101,7 +102,7 @@ def daily_context(day_open, day_close, dollars, n_bars):
     liquidity = np.full((n_days, n_syms), np.nan, np.float32)  # 60-day median dollar volume
     bars_20d = np.zeros((n_days, n_syms), np.float32)
 
-    for d in range(21, n_days):
+    for d in range(first, n_days):
         vol[d] = np.sqrt(_nanmean(day_ret[d - 20 : d] ** 2, 0))
         bars_20d[d] = np.nan_to_num(n_bars[d - 20 : d]).mean(0)
         window = dollars[max(d - 60, 0) : d]
@@ -120,7 +121,7 @@ def daily_context(day_open, day_close, dollars, n_bars):
     eligible &= ~np.isnan(vol) & ~np.isnan(liquidity)
     universe = np.zeros((n_days, n_syms), bool)
 
-    for d in range(21, n_days):
+    for d in range(first, n_days):
         candidates = np.nonzero(eligible[d])[0]
         top = candidates[np.argsort(-liquidity[d, candidates])[:UNIVERSE_SIZE]]
         universe[d, top] = True
@@ -143,11 +144,11 @@ def daily_context(day_open, day_close, dollars, n_bars):
     intraday[~np.isfinite(intraday) | (np.abs(intraday) > 0.5)] = np.nan
 
     for n in (5, 20, 60):
-        ctx[f"on{n}"] = _rolling(overnight, n, np.nanmean)
-        ctx[f"in{n}"] = _rolling(intraday, n, np.nanmean)
+        ctx[f"on{n}"] = _rolling(overnight, n, np.nanmean, first)
+        ctx[f"in{n}"] = _rolling(intraday, n, np.nanmean, first)
 
-    ctx["on_sd"] = _rolling(overnight, 20, np.nanstd)
-    ctx["in_sd"] = _rolling(intraday, 20, np.nanstd)
+    ctx["on_sd"] = _rolling(overnight, 20, np.nanstd, first)
+    ctx["in_sd"] = _rolling(intraday, 20, np.nanstd, first)
 
     return ctx
 

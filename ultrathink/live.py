@@ -1,5 +1,6 @@
 import datetime as dt
 import json
+import os
 import threading
 import time
 from zoneinfo import ZoneInfo
@@ -15,6 +16,9 @@ BARS_URL = "https://data.alpaca.markets/v2/stocks/bars"
 OPEN_TIME = dt.time(9, 30)
 DECISION_TIME = dt.time(9, 50)  # the close of bar SLOT
 HISTORY_DAYS = 82  # prior trading days kept for the rolling statistics
+
+SAVED_BARS = {}
+SUMMARIES = {}
 
 def alpaca_headers():
     lines = [line.strip() for line in open(".env") if "=" in line and not line.startswith("#")]
@@ -109,6 +113,28 @@ def to_bars(minutes, syms):
             bars["vw"][k, j] = (x[:, 6] * x[:, 5]).sum() / max(volume, 1e-9)
     return bars
 
+def saved_bars(path):
+    if path not in SAVED_BARS:
+        with np.load(path) as saved:
+            SAVED_BARS[path] = {k: saved[k] for k in (*features.FIELDS, "done")}
+    return SAVED_BARS[path]
+
+def summaries(panel, files, dates, past):
+    days = range(past.start, past.stop)
+    missing = [d for d in days if (panel, dates[d]) not in SUMMARIES]
+
+    if missing:
+        rows = slice(missing[0], missing[-1] + 1)
+        whole = [np.asarray(files[k][rows], dtype=np.float32) for k in ("o", "c", "v")]
+        for i, parts in enumerate(zip(*features.daily_summary(*whole))):
+            SUMMARIES[(panel, dates[rows.start + i])] = parts
+
+    for key in [key for key in SUMMARIES if key[0] == panel and key[1] < dates[past.start]]:
+        del SUMMARIES[key]
+
+    by_day = [SUMMARIES[(panel, dates[d])] for d in days]
+    return tuple(np.stack(part) for part in zip(*by_day))
+
 class Today:
     def __init__(self, date, panel=features.PANEL):
         self.date = date
@@ -116,15 +142,20 @@ class Today:
         dates = np.load(f"{panel}/dates.npy")
         n = int(np.searchsorted(dates, date))  # days strictly before today
         past = slice(max(n - HISTORY_DAYS, 0), n)
+
+        self.n, self.on_file = n, n < len(dates) and dates[n] == date
+        self.saved_bars = f"{panel}/iex_open.npz"
         self.past_dates = dates[past]
-        history = {k: np.load(f"{panel}/{k}.npy", mmap_mode="r")[past] for k in features.FIELDS}
-        history = {k: np.asarray(a, dtype=np.float32) for k, a in history.items()}
+        files = {k: np.load(f"{panel}/{k}.npy", mmap_mode="r") for k in features.FIELDS}
+        self.first_bars = {
+            k: np.asarray(a[past, : features.N_BARS], dtype=np.float32) for k, a in files.items()
+        }
 
         # append for today
-        self.summary = features.daily_summary(history["o"], history["c"], history["v"])
+        self.summary = summaries(panel, files, dates, past)
         blank = np.full((1, len(self.syms)), np.nan, np.float32)
-        self.ctx = features.daily_context(*(np.concatenate([a, blank]) for a in self.summary))
-        self.first_bars = {k: a[:, : features.N_BARS] for k, a in history.items()}
+        rows = [np.concatenate([a, blank]) for a in self.summary]
+        self.ctx = features.daily_context(*rows, first=len(rows[0]) - 1)
         no_volume = np.zeros((1, features.N_BARS, len(self.syms)), np.float32)
         self.avg_cum, self.avg_bar = features.volume_baseline(
             np.concatenate([self.first_bars["v"], no_volume])
@@ -149,6 +180,23 @@ class Today:
             for sym, rows in minutes.items():
                 iex[index[sym]] += rows[:, 5].sum()
             market += np.nan_to_num(self.first_bars["v"][-k]).sum(0)
+        self.share_from(iex, market)
+
+    def recorded_share(self, days=5):
+        if not os.path.exists(self.saved_bars) or self.n < days:
+            return False
+
+        saved = saved_bars(self.saved_bars)
+        done = saved["done"][self.n - days : self.n]
+        if not done.any():
+            return False
+
+        iex = np.nan_to_num(saved["v"][self.n - days : self.n][done]).sum((0, 1))
+        market = np.nan_to_num(self.first_bars["v"][-days:][done]).sum((0, 1))
+        self.share_from(iex, market)
+        return True
+
+    def share_from(self, iex, market):
         known = (iex > 0) & (market > 0)
 
         with np.errstate(all="ignore"):
@@ -158,8 +206,16 @@ class Today:
         self.iex_share = np.where(known, np.clip(share, median / 5, median * 5), median)
         self.iex_share = self.iex_share.astype(np.float32)
 
-    def row(self, minutes):
-        bars = to_bars(minutes, self.syms)
+    def recorded_bars(self):
+        if not self.on_file or not os.path.exists(self.saved_bars):
+            return None
+
+        saved = saved_bars(self.saved_bars)
+        if not saved["done"][self.n]:
+            return None
+        return {k: saved[k][self.n].copy() for k in features.FIELDS}
+
+    def row(self, bars):
         for a in bars.values():
             a[SLOT + 1 :] = np.nan  # nothing after the decision bar exists yet
 
@@ -171,4 +227,4 @@ class Today:
             both, self.ctx, self.avg_cum, self.avg_bar, self.syms, days=last_day
         )
 
-        return x[0, SLOT], usable[0, SLOT], close[0, SLOT], bars
+        return x[0, SLOT], usable[0, SLOT], close[0, SLOT]
