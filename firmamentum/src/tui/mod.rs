@@ -52,6 +52,7 @@ pub struct App {
     seconds: f32,      //  runtime
     mode: Mode,
     speed: f64,
+    growth: (f32, f32),  //  what MODEL's growth chart summed to and when it was first drawn
     prompt: Option<String>,
 }
 
