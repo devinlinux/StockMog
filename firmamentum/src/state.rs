@@ -101,9 +101,7 @@ pub struct Ranked {
 #[derive(Clone, Debug, Default)]
 pub struct Model {
     pub connected: bool,
-    pub device: String,
     pub status: String,
-    pub params: u64,
     pub infer_ms: f32,
     pub thoughts: VecDeque<(Ns, String)>,
     pub ranking: Vec<Ranked>,
@@ -112,15 +110,6 @@ pub struct Model {
     pub contributions: Vec<(String, f32)>,
     pub growth: Vec<Vec<f32>>,
     pub field: Vec<(String, f32, f32)>,
-
-    //  activations of the reasoning network
-    pub layers: Vec<(String, Vec<f32>)>,
-
-    //  attentoin weights
-    pub attention: Vec<Vec<f32>>,
-    pub attention_rows: Vec<String>,
-    pub attention_cols: Vec<String>,
-    pub latent: Vec<(String, f32, f32)>,
 }
 
 #[derive(Clone, Debug, Default)]
