@@ -107,6 +107,11 @@ pub struct Model {
     pub infer_ms: f32,
     pub thoughts: VecDeque<(Ns, String)>,
     pub ranking: Vec<Ranked>,
+    pub scores: Vec<f32>,
+    pub votes: Vec<(String, Vec<f32>)>,
+    pub contributions: Vec<(String, f32)>,
+    pub growth: Vec<Vec<f32>>,
+    pub field: Vec<(String, f32, f32)>,
 
     //  activations of the reasoning network
     pub layers: Vec<(String, Vec<f32>)>,
