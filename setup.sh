@@ -12,12 +12,6 @@ if [ ! -e .venv ]; then
     uv venv --python 3.12 .venv
 fi
 
-if command -v nvidia-smi >/dev/null; then
-    torch_index="https://download.pytorch.org/whl/cu124"
-else
-    torch_index="https://download.pytorch.org/whl/cpu"
-fi
-uv pip install --python .venv/bin/python torch --index-url "$torch_index"
 uv pip install --python .venv/bin/python -r pyproject.toml
 
 if command -v cargo >/dev/null; then

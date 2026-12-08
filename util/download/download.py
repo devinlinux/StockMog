@@ -11,7 +11,6 @@ from ultrathink import features, live
 START = "2019-01-01"
 PANEL = features.PANEL
 IEX_FILE = f"{PANEL}/iex_open.npz"
-NEWS_FILE = "data/news/unified.parquet"
 SYMBOLS = os.path.join(os.path.dirname(__file__), "symbols.txt")
 
 def pages(client, params):
@@ -92,34 +91,8 @@ def iex():
             np.savez(IEX_FILE, done=done, **arrays)
             print(f"  {n}/{len(todo)} days, last {dates[d]}", flush=True)
 
-def news():
-    import polars as pl
-
-    from ultrathink.news import UTC, fetch_headlines
-
-    syms = json.load(open(f"{PANEL}/syms.json"))
-    day = dt.datetime.fromisoformat(START).replace(tzinfo=UTC)
-    rows = []
-
-    while day < dt.datetime.now(UTC):
-        rows += fetch_headlines(day, day + dt.timedelta(days=1), syms)
-        day += dt.timedelta(days=1)
-        if day.day == 1:
-            print(f"  {day:%Y-%m}: {len(rows):,} headlines", flush=True)
-
-    frame = pl.DataFrame(rows, schema=["t", "sym", "headline"], orient="row")
-    known = pl.from_epoch("t", time_unit="ns").dt.replace_time_zone("UTC").dt.cast_time_unit("us")
-    frame = frame.select(known.alias("known"), pl.lit(True).alias("exact"), "sym", "headline")
-    frame = frame.sort("known").unique(
-        subset=["sym", "headline"], keep="first", maintain_order=True
-    )
-
-    os.makedirs(os.path.dirname(NEWS_FILE), exist_ok=True)
-    frame.write_parquet(NEWS_FILE)
-    print(f"news: {len(frame):,} headlines")
-
 if __name__ == "__main__":
-    steps = {"panel": panel, "iex": iex, "news": news}
+    steps = {"panel": panel, "iex": iex}
     if len(sys.argv) != 2 or sys.argv[1] not in steps:
         sys.exit(__doc__)
     steps[sys.argv[1]]()

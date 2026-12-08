@@ -1,7 +1,7 @@
 [project]
 name = "ultrathink"
 version = "1.0.0"
-description = "SI :) stock trading model using boosted trees with an advisory reasoning network"
+description = "SI :) stock trading model using boosted trees"
 requires-python = ">=3.12,<3.13"
 dependencies = [
     "numpy",
@@ -9,9 +9,6 @@ dependencies = [
     "orjson",
     "lightgbm",
     "scikit-learn",
-    "torch",
-    "transformers",
-    "polars",
     "matplotlib",
 ]
 
