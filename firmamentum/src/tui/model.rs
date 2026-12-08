@@ -108,9 +108,16 @@ fn vote_range<'a>(votes: impl Iterator<Item = &'a f32>) -> (f32, f32) {
     (low.min(0.0), high.max(0.0))
 }
 
-//  the column of a value on a scale width wide that runs from low to high
 fn on_scale(value: f32, (low, high): (f32, f32), width: u16) -> u16 {
-    ((value - low) / (high - low).max(1e-6) * width.saturating_sub(1) as f32).round() as u16
+    let last = width.saturating_sub(1);
+    (((value - low) / (high - low).max(1e-6) * last as f32).round() as u16).min(last)
+}
+
+fn typical(values: impl Iterator<Item = f32>) -> (f32, f32) {
+    let mut sorted: Vec<f32> = values.collect();
+    sorted.sort_by(f32::total_cmp);
+    let edge = sorted.len() / 50;
+    (sorted[edge], sorted[sorted.len() - 1 - edge])
 }
 
 fn vote_scale(buf: &mut Buffer, area: Rect, dx: u16, dy: u16, width: u16, votes: &[f32], range: (f32, f32)) {
@@ -156,7 +163,7 @@ fn vote(buf: &mut Buffer, area: Rect, st: &State, limit: usize) {
 
 fn contributions(buf: &mut Buffer, area: Rect, inputs: &[(String, f32)]) {
     let peak = inputs.iter().fold(1e-6_f32, |peak, (_, bp)| peak.max(bp.abs()));
-    let label = (area.width * 2 / 5).min(26);
+    let label = (area.width / 2).min(30);
     let half = area.width.saturating_sub(label + 8) / 2;
 
     for (row, (name, bp)) in inputs.iter().take(area.height as usize).enumerate() {
@@ -187,11 +194,14 @@ fn field(buf: &mut Buffer, area: Rect, st: &State) {
     }
 
     let plot = Rect { x: area.x + 8, width: area.width - 8, height: area.height - 1, ..area };
-    let across = span(points.iter().map(|point| point.1));
-    let (low, high) = span(points.iter().map(|point| point.2));
-    let up = (low.min(0.0), high.max(0.0));
 
-    //  room is kept at the right edge for the name beside the last dot
+    let named = |sym: &str| st.model.ranking.iter().take(5).any(|ranked| ranked.sym == sym);
+    let leaders = || points.iter().filter(|point| named(&point.0));
+    let (left, right) = typical(points.iter().map(|point| point.1));
+    let (low, high) = typical(points.iter().map(|point| point.2));
+    let across = leaders().fold((left, right), |(l, r), point| (l.min(point.1), r.max(point.1)));
+    let up = leaders().fold((low.min(0.0), high.max(0.0)), |(l, h), point| (l.min(point.2), h.max(point.2)));
+
     let column = |volatility: f32| on_scale(volatility, across, plot.width - 7);
     let row = |bp: f32| plot.height - 1 - on_scale(bp, up, plot.height);
 
@@ -208,11 +218,19 @@ fn field(buf: &mut Buffer, area: Rect, st: &State) {
         text(buf, plot, column(*volatility), row(*bp), "·", fg(theme::DIM));
     }
 
-    //  the names go on last and the pick last of all so no dot or name covers it
-    for (place, ranked) in st.model.ranking.iter().take(5).enumerate().rev() {
-        if let Some((sym, volatility, bp)) = points.iter().find(|point| point.0 == ranked.sym) {
-            let style = if place == 0 { bold(theme::ACCENT) } else { fg(theme::ACCENT) };
-            text(buf, plot, column(*volatility), row(*bp), &format!("● {sym}"), style);
+    let mut taken: Vec<(u16, u16, u16)> = Vec::new();
+    for (place, ranked) in st.model.ranking.iter().take(5).enumerate() {
+        let Some((sym, volatility, bp)) = points.iter().find(|point| point.0 == ranked.sym) else { continue };
+        let (x, y, width) = (column(*volatility), row(*bp), sym.len() as u16 + 2);
+        let clash = taken.iter().any(|(tx, ty, tw)| *ty == y && x < tx + tw + 1 && *tx < x + width + 1);
+        let style = if place == 0 { bold(theme::ACCENT) } else { fg(theme::ACCENT) };
+
+        if clash && x + 1 >= width {
+            text(buf, plot, x + 1 - width, y, &format!("{sym} ●"), style);
+            taken.push((x + 1 - width, y, width));
+        } else {
+            text(buf, plot, x, y, &format!("● {sym}"), style);
+            taken.push((x, y, width));
         }
     }
 }
@@ -226,7 +244,9 @@ fn distribution(buf: &mut Buffer, area: Rect, st: &State) {
     if scores.is_empty() || area.width < 12 || area.height < 3 {
         return;
     }
-    let range = span(scores.iter().copied());
+
+    let (low, high) = typical(scores.iter().copied());
+    let range = (low, high.max(scores[0]));
     let rows = area.height - 2;
     let mut counts = vec![0_u16; area.width as usize];
 
