@@ -222,6 +222,12 @@ impl Engine {
         if self.slice_end == 0 {
             self.slice_end = (t / SECOND + 1) * SECOND;
         }
+
+        //  skip the night
+        if t - self.slice_end > 3600 * SECOND {
+            self.pace = None;
+        }
+
         while t >= self.slice_end && !self.quit {
             self.close_slice();
             let next = self.slice_end + SECOND;
@@ -244,11 +250,6 @@ impl Engine {
 
     //  hold a recorded message back until its time has come
     fn wait_for_playback_time(&mut self, t: Ns) {
-        //  skip the night
-        if t - self.state.read().now > 60 * SECOND {
-            self.pace = None;
-        }
-
         loop {
             let (speed, paused) = (self.state.read().replay_speed, self.state.read().paused);
             if !paused && speed <= 0.0 {
